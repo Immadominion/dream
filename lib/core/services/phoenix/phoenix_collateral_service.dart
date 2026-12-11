@@ -4,6 +4,12 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:solana/dto.dart'
+    show
+        BinaryAccountData,
+        Encoding,
+        SimulateTransactionAccounts,
+        TransactionStatus;
 import 'package:solana/encoder.dart';
 import 'package:solana/solana.dart' as solana;
 
@@ -190,6 +196,637 @@ class PhoenixCollateralService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Withdraw: Phoenix collateral -> wallet USDC (optionally on to an address)
+  // ---------------------------------------------------------------------------
+
+  /// Phoenix's configured withdrawal fee. Mainnet simulations (11 Dec 2026)
+  /// show an immediate WithdrawFunds takes no fee, so Max is the full
+  /// withdrawable balance; if Phoenix ever rejects that, the amount is
+  /// lowered by this once and simulated again.
+  static const double withdrawFeeUsdc = 0.5;
+
+  /// Idle isolated accounts swept back in the same transaction as the
+  /// withdrawal. More than this are swept in earlier transactions so the
+  /// withdrawal itself stays under the transaction size limit.
+  static const int _maxSweepsPerTx = 6;
+
+  /// Where this wallet's Phoenix money is, and how much can come out now.
+  Future<PhoenixWithdrawable> fetchWithdrawable(String authority) async {
+    final Map<String, dynamic>? data;
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/trader/$authority/state',
+      );
+      data = response.data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return PhoenixWithdrawable.empty;
+      rethrow;
+    }
+    final traders = (data?['traders'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((t) => _toInt(t['traderPdaIndex']) == 0)
+        .toList();
+    if (traders.isEmpty) return PhoenixWithdrawable.empty;
+
+    var crossWithdrawable = 0.0;
+    var crossCollateral = 0.0;
+    var inOpenTrades = 0.0;
+    var hasCross = false;
+    final idle = <PhoenixIdleAccount>[];
+
+    for (final t in traders) {
+      final sub = _toInt(t['traderSubaccountIndex']);
+      final collateral = _uiAmount(t['collateralBalance']);
+      final effective = _uiAmount(t['effectiveCollateral']);
+      final withdrawable = _uiAmount(t['withdrawableQuoteCollateral']);
+      final busy = _hasPositionsOrOrders(t);
+      if (sub == 0) {
+        hasCross = true;
+        crossCollateral = collateral;
+        crossWithdrawable = withdrawable < 0 ? 0 : withdrawable;
+        if (busy && effective > crossWithdrawable) {
+          inOpenTrades += effective - crossWithdrawable;
+        }
+      } else if (busy) {
+        if (effective > 0) inOpenTrades += effective;
+      } else if (collateral > 0) {
+        final key = t['traderKey'];
+        if (key is String && key.isNotEmpty) {
+          idle.add(
+            PhoenixIdleAccount(
+              traderKey: key,
+              subaccountIndex: sub,
+              collateral: collateral,
+            ),
+          );
+        }
+      }
+    }
+
+    return PhoenixWithdrawable(
+      registered: hasCross,
+      crossWithdrawable: crossWithdrawable,
+      crossCollateral: crossCollateral,
+      idleAccounts: idle,
+      inOpenTrades: inOpenTrades,
+    );
+  }
+
+  /// Withdraw [amountUsdc] of Phoenix collateral to the wallet as USDC.
+  ///
+  /// One transaction: sweep idle isolated accounts back to the cross account,
+  /// withdraw from Phoenix, convert PhUSD back to USDC through Ember (also
+  /// recovering any PhUSD already sitting in the wallet) and, when
+  /// [toAddress] is given, send the USDC on to that address. Every
+  /// transaction is simulated before the wallet is asked to sign. If the
+  /// amount plus Phoenix's fee is more than the account allows, the amount is
+  /// lowered by the fee once and simulated again.
+  ///
+  /// With [dryRun] nothing is signed or sent: the result says what would be
+  /// withdrawn and received, for the confirm step.
+  Future<PhoenixWithdrawResult> withdrawUsdc({
+    required String authority,
+    required double amountUsdc,
+    String? toAddress,
+    bool dryRun = false,
+  }) async {
+    try {
+      if (amountUsdc <= 0) {
+        return PhoenixWithdrawResult.failure('Enter an amount above 0');
+      }
+      solana.Ed25519HDPublicKey? destinationPk;
+      final to = toAddress?.trim() ?? '';
+      if (to.isNotEmpty && to != authority) {
+        try {
+          destinationPk = _pk(to);
+        } catch (_) {
+          return PhoenixWithdrawResult.failure('That address is not valid');
+        }
+      }
+
+      final exchange = await _fetchExchangeAccounts();
+      final perpAssetMap = exchange.perpAssetMap;
+      final withdrawQueue = exchange.withdrawQueue;
+      if (perpAssetMap == null || withdrawQueue == null) {
+        return PhoenixWithdrawResult.failure(
+          'Phoenix withdrawals are unavailable right now',
+        );
+      }
+      final plan = await fetchWithdrawable(authority);
+      if (!plan.registered) {
+        return PhoenixWithdrawResult.failure(
+          'This wallet has no Phoenix account',
+        );
+      }
+
+      final authorityPk = _pk(authority);
+      final programId = _pk(exchange.programId);
+      final usdcMint = _pk(exchange.usdcMint);
+      final canonicalMint = _pk(exchange.canonicalMint);
+      final emberProgram = _pk(_emberProgram);
+      final traderAccount = await _findProgramAddress(
+        programId: programId,
+        seeds: [
+          utf8.encode('trader'),
+          authorityPk.bytes,
+          [0],
+          [0],
+        ],
+      );
+      final usdcAta = await solana.findAssociatedTokenAddress(
+        owner: authorityPk,
+        mint: usdcMint,
+      );
+      final phoenixAta = await solana.findAssociatedTokenAddress(
+        owner: authorityPk,
+        mint: canonicalMint,
+      );
+      final emberState = await _findProgramAddress(
+        programId: emberProgram,
+        seeds: [programId.bytes, utf8.encode('state')],
+      );
+      final emberVault = await _findProgramAddress(
+        programId: emberProgram,
+        seeds: [programId.bytes, utf8.encode('vault')],
+      );
+
+      Instruction sweep(PhoenixIdleAccount acct) =>
+          _transferChildToParentInstruction(
+            exchange: exchange,
+            perpAssetMap: _pk(perpAssetMap),
+            trader: authorityPk,
+            child: _pk(acct.traderKey),
+            parent: traderAccount,
+          );
+
+      // Idle isolated accounts beyond what fits go back in earlier
+      // transactions, so the withdrawal itself stays under the size limit.
+      final sweepNow = plan.idleAccounts.take(_maxSweepsPerTx).toList();
+      final sweepEarlier = plan.idleAccounts.skip(_maxSweepsPerTx).toList();
+      for (
+        var i = 0;
+        !dryRun && i < sweepEarlier.length;
+        i += _maxSweepsPerTx
+      ) {
+        final ixs = sweepEarlier
+            .skip(i)
+            .take(_maxSweepsPerTx)
+            .map(sweep)
+            .toList();
+        final sim = await _simulate(ixs, authorityPk);
+        if (sim.err != null) {
+          return PhoenixWithdrawResult.failure(_withdrawError(sim));
+        }
+        await _signAndSend(ixs, authorityPk, authority);
+      }
+
+      final strayPhusd = await _tokenBalanceBase(phoenixAta);
+      final usdcBefore = await _tokenBalanceBase(usdcAta);
+      final feeBase = (withdrawFeeUsdc * 1000000).round();
+      final requestedBase = (amountUsdc * 1000000).floor();
+
+      final destinationAta = destinationPk == null
+          ? null
+          : await solana.findAssociatedTokenAddress(
+              owner: destinationPk,
+              mint: usdcMint,
+            );
+
+      List<Instruction> build(int withdrawBase, {int sendBase = 0}) => [
+        ...sweepNow.map(sweep),
+        _createAssociatedTokenAccountIdempotent(
+          funder: authorityPk,
+          address: phoenixAta,
+          owner: authorityPk,
+          mint: canonicalMint,
+        ),
+        _splApproveInstruction(
+          source: phoenixAta,
+          delegate: emberState,
+          owner: authorityPk,
+          amountBase: withdrawBase + strayPhusd,
+        ),
+        _createAssociatedTokenAccountIdempotent(
+          funder: authorityPk,
+          address: usdcAta,
+          owner: authorityPk,
+          mint: usdcMint,
+        ),
+        _withdrawFundsInstruction(
+          exchange: exchange,
+          perpAssetMap: _pk(perpAssetMap),
+          withdrawQueue: _pk(withdrawQueue),
+          trader: authorityPk,
+          traderAccount: traderAccount,
+          traderTokenAccount: phoenixAta,
+          amountBase: withdrawBase,
+        ),
+        _emberWithdrawAllInstruction(
+          owner: authorityPk,
+          emberState: emberState,
+          usdcMint: usdcMint,
+          canonicalMint: canonicalMint,
+          usdcAccount: usdcAta,
+          phoenixAccount: phoenixAta,
+          emberVault: emberVault,
+        ),
+        if (destinationPk != null &&
+            destinationAta != null &&
+            sendBase > 0) ...[
+          _createAssociatedTokenAccountIdempotent(
+            funder: authorityPk,
+            address: destinationAta,
+            owner: destinationPk,
+            mint: usdcMint,
+          ),
+          solana.TokenInstruction.transferChecked(
+            amount: sendBase,
+            decimals: usdcDecimals,
+            source: usdcAta,
+            mint: usdcMint,
+            destination: destinationAta,
+            owner: authorityPk,
+          ),
+        ],
+      ];
+
+      // Dry run: find an amount Phoenix accepts and what actually arrives.
+      var withdrawBase = 0;
+      var receivedBase = 0;
+      TransactionStatus? lastSim;
+      for (final attempt in [requestedBase, requestedBase - feeBase]) {
+        if (attempt <= 0) break;
+        final sim = await _simulate(
+          build(attempt),
+          authorityPk,
+          watch: [usdcAta.toBase58()],
+        );
+        lastSim = sim;
+        if (sim.err == null) {
+          withdrawBase = attempt;
+          final after = _simulatedTokenAmount(sim);
+          receivedBase = after != null
+              ? after - usdcBefore
+              : attempt + strayPhusd;
+          break;
+        }
+      }
+      if (withdrawBase > 0 && receivedBase <= 0) {
+        return PhoenixWithdrawResult.failure(
+          'Phoenix is queueing withdrawals right now. Try again in a few '
+          'minutes',
+        );
+      }
+      if (withdrawBase == 0) {
+        return PhoenixWithdrawResult.failure(
+          lastSim == null ? 'Enter a larger amount' : _withdrawError(lastSim),
+        );
+      }
+
+      var instructions = build(withdrawBase);
+      if (destinationPk != null) {
+        instructions = build(withdrawBase, sendBase: receivedBase);
+        final sim = await _simulate(instructions, authorityPk);
+        if (sim.err != null) {
+          return PhoenixWithdrawResult.failure(_withdrawError(sim));
+        }
+      }
+
+      if (dryRun) {
+        return PhoenixWithdrawResult.preview(
+          withdrawnUsdc: withdrawBase / 1e6,
+          receivedUsdc: receivedBase / 1e6,
+          sentTo: destinationPk?.toBase58(),
+        );
+      }
+
+      _logger.info(
+        'Withdrawing ${withdrawBase / 1e6} USDC from Phoenix '
+        '(swept ${plan.idleAccounts.length} idle accounts)',
+        tag: 'PhoenixCollateral',
+      );
+      final signature = await _signAndSend(
+        instructions,
+        authorityPk,
+        authority,
+      );
+      return PhoenixWithdrawResult.success(
+        signature: signature,
+        withdrawnUsdc: withdrawBase / 1e6,
+        receivedUsdc: receivedBase / 1e6,
+        sentTo: destinationPk?.toBase58(),
+      );
+    } catch (error, stackTrace) {
+      _logger.error(
+        'Phoenix withdrawal failed',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'PhoenixCollateral',
+      );
+      return PhoenixWithdrawResult.failure(_humanWithdrawError(error));
+    }
+  }
+
+  Future<String> _signAndSend(
+    List<Instruction> instructions,
+    solana.Ed25519HDPublicKey feePayer,
+    String authority,
+  ) async {
+    final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+      commitment: solana.Commitment.confirmed,
+    );
+    final compiled = solana.Message(instructions: instructions).compile(
+      recentBlockhash: blockhashResp.value.blockhash,
+      feePayer: feePayer,
+    );
+    final messageBytes = Uint8List.fromList(compiled.toByteArray().toList());
+    final signatureBytes = await _signMessage(messageBytes, authority);
+    final builder = BytesBuilder()
+      ..add(_compactU16(1))
+      ..add(signatureBytes)
+      ..add(messageBytes);
+    final signature = await _solana.rpcClient.sendTransaction(
+      base64Encode(builder.toBytes()),
+      preflightCommitment: solana.Commitment.confirmed,
+    );
+    await _waitForConfirmation(signature);
+    return signature;
+  }
+
+  Future<TransactionStatus> _simulate(
+    List<Instruction> instructions,
+    solana.Ed25519HDPublicKey feePayer, {
+    List<String> watch = const [],
+  }) async {
+    final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+      commitment: solana.Commitment.confirmed,
+    );
+    final compiled = solana.Message(instructions: instructions).compile(
+      recentBlockhash: blockhashResp.value.blockhash,
+      feePayer: feePayer,
+    );
+    final builder = BytesBuilder()
+      ..add(_compactU16(1))
+      ..add(Uint8List(64))
+      ..add(compiled.toByteArray().toList());
+    final result = await _solana.rpcClient.simulateTransaction(
+      base64Encode(builder.toBytes()),
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+      commitment: solana.Commitment.confirmed,
+      accounts: watch.isEmpty
+          ? null
+          : SimulateTransactionAccounts(
+              encoding: Encoding.base64,
+              addresses: watch,
+            ),
+    );
+    return result.value;
+  }
+
+  /// SPL token amount (base units) of the first watched account after a
+  /// simulation, or null if it could not be read.
+  int? _simulatedTokenAmount(TransactionStatus sim) {
+    try {
+      final account = sim.accounts?.first;
+      final data = account?.data;
+      if (data is BinaryAccountData && data.data.length >= 72) {
+        return ByteData.sublistView(
+          Uint8List.fromList(data.data.sublist(64, 72)),
+        ).getUint64(0, Endian.little);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<int> _tokenBalanceBase(solana.Ed25519HDPublicKey account) async {
+    try {
+      final balance = await _solana.rpcClient.getTokenAccountBalance(
+        account.toBase58(),
+        commitment: solana.Commitment.confirmed,
+      );
+      return int.tryParse(balance.value.amount) ?? 0;
+    } catch (_) {
+      return 0; // account does not exist yet
+    }
+  }
+
+  Instruction _splApproveInstruction({
+    required solana.Ed25519HDPublicKey source,
+    required solana.Ed25519HDPublicKey delegate,
+    required solana.Ed25519HDPublicKey owner,
+    required int amountBase,
+  }) {
+    return Instruction(
+      programId: _pk(_tokenProgram),
+      accounts: [
+        AccountMeta.writeable(pubKey: source, isSigner: false),
+        AccountMeta.readonly(pubKey: delegate, isSigner: false),
+        AccountMeta.readonly(pubKey: owner, isSigner: true),
+      ],
+      data: ByteArray.merge([
+        ByteArray([4]),
+        ByteArray.u64(amountBase),
+      ]),
+    );
+  }
+
+  Instruction _withdrawFundsInstruction({
+    required _PhoenixExchangeAccounts exchange,
+    required solana.Ed25519HDPublicKey perpAssetMap,
+    required solana.Ed25519HDPublicKey withdrawQueue,
+    required solana.Ed25519HDPublicKey trader,
+    required solana.Ed25519HDPublicKey traderAccount,
+    required solana.Ed25519HDPublicKey traderTokenAccount,
+    required int amountBase,
+  }) {
+    return Instruction(
+      programId: _pk(exchange.programId),
+      accounts: [
+        AccountMeta.readonly(pubKey: _pk(exchange.programId), isSigner: false),
+        AccountMeta.readonly(
+          pubKey: _pk(_phoenixLogAuthority),
+          isSigner: false,
+        ),
+        AccountMeta.writeable(
+          pubKey: _pk(exchange.globalConfig),
+          isSigner: false,
+        ),
+        AccountMeta.readonly(pubKey: trader, isSigner: true),
+        AccountMeta.writeable(pubKey: traderAccount, isSigner: false),
+        AccountMeta.writeable(pubKey: perpAssetMap, isSigner: false),
+        AccountMeta.writeable(
+          pubKey: _pk(exchange.globalVault),
+          isSigner: false,
+        ),
+        AccountMeta.writeable(pubKey: traderTokenAccount, isSigner: false),
+        AccountMeta.readonly(pubKey: _pk(_tokenProgram), isSigner: false),
+        ...exchange.globalTraderIndex.map(
+          (address) =>
+              AccountMeta.writeable(pubKey: _pk(address), isSigner: false),
+        ),
+        ...exchange.activeTraderBuffer.map(
+          (address) =>
+              AccountMeta.writeable(pubKey: _pk(address), isSigner: false),
+        ),
+        AccountMeta.writeable(pubKey: withdrawQueue, isSigner: false),
+      ],
+      data: _anchorU64Data('global:withdraw_funds', amountBase),
+    );
+  }
+
+  /// Ember withdraw with no amount: converts the wallet's whole PhUSD balance
+  /// back to USDC 1:1.
+  Instruction _emberWithdrawAllInstruction({
+    required solana.Ed25519HDPublicKey owner,
+    required solana.Ed25519HDPublicKey emberState,
+    required solana.Ed25519HDPublicKey usdcMint,
+    required solana.Ed25519HDPublicKey canonicalMint,
+    required solana.Ed25519HDPublicKey usdcAccount,
+    required solana.Ed25519HDPublicKey phoenixAccount,
+    required solana.Ed25519HDPublicKey emberVault,
+  }) {
+    final discriminator = sha256
+        .convert(utf8.encode('global:withdraw'))
+        .bytes
+        .take(8);
+    return Instruction(
+      programId: _pk(_emberProgram),
+      accounts: [
+        AccountMeta.readonly(pubKey: owner, isSigner: true),
+        AccountMeta.readonly(pubKey: emberState, isSigner: false),
+        AccountMeta.readonly(pubKey: usdcMint, isSigner: false),
+        AccountMeta.writeable(pubKey: canonicalMint, isSigner: false),
+        AccountMeta.writeable(pubKey: usdcAccount, isSigner: false),
+        AccountMeta.writeable(pubKey: phoenixAccount, isSigner: false),
+        AccountMeta.writeable(pubKey: emberVault, isSigner: false),
+        AccountMeta.readonly(pubKey: _pk(_tokenProgram), isSigner: false),
+      ],
+      data: ByteArray.merge([
+        ByteArray(discriminator),
+        ByteArray([0]),
+      ]),
+    );
+  }
+
+  /// Moves all collateral of an idle isolated account (no positions, no
+  /// orders) back to the cross account. No-ops on-chain when it is empty.
+  Instruction _transferChildToParentInstruction({
+    required _PhoenixExchangeAccounts exchange,
+    required solana.Ed25519HDPublicKey perpAssetMap,
+    required solana.Ed25519HDPublicKey trader,
+    required solana.Ed25519HDPublicKey child,
+    required solana.Ed25519HDPublicKey parent,
+  }) {
+    final discriminator = sha256
+        .convert(utf8.encode('global:transfer_collateral_child_to_parent'))
+        .bytes
+        .take(8);
+    return Instruction(
+      programId: _pk(exchange.programId),
+      accounts: [
+        AccountMeta.readonly(pubKey: _pk(exchange.programId), isSigner: false),
+        AccountMeta.readonly(
+          pubKey: _pk(_phoenixLogAuthority),
+          isSigner: false,
+        ),
+        AccountMeta.readonly(
+          pubKey: _pk(exchange.globalConfig),
+          isSigner: false,
+        ),
+        AccountMeta.readonly(pubKey: trader, isSigner: true),
+        AccountMeta.writeable(pubKey: child, isSigner: false),
+        AccountMeta.writeable(pubKey: parent, isSigner: false),
+        AccountMeta.readonly(pubKey: perpAssetMap, isSigner: false),
+        ...exchange.globalTraderIndex.map(
+          (address) =>
+              AccountMeta.writeable(pubKey: _pk(address), isSigner: false),
+        ),
+        ...exchange.activeTraderBuffer.map(
+          (address) =>
+              AccountMeta.writeable(pubKey: _pk(address), isSigner: false),
+        ),
+      ],
+      data: ByteArray(discriminator),
+    );
+  }
+
+  String _withdrawError(TransactionStatus sim) {
+    final logs = (sim.logs ?? const <String>[]).join('\n').toLowerCase();
+    final err = sim.err.toString().toLowerCase();
+    if (logs.contains('insufficient lamports') ||
+        err.contains('insufficientfundsforfee') ||
+        err.contains('insufficientfundsforrent')) {
+      return 'Add a little SOL to this wallet for the network fee';
+    }
+    if (logs.contains('queue')) {
+      return 'Phoenix withdrawals are busy. Try again in a minute';
+    }
+    if (logs.contains('insufficient') ||
+        logs.contains('margin') ||
+        logs.contains('withdraw')) {
+      return 'That is more than Phoenix lets you withdraw right now. '
+          'Try a smaller amount';
+    }
+    return 'Phoenix rejected the withdrawal. Try a smaller amount';
+  }
+
+  String _humanWithdrawError(Object error) {
+    final value = error.toString();
+    if (value.contains('insufficient funds') ||
+        value.contains('insufficient lamports')) {
+      return 'Add a little SOL to this wallet for the network fee';
+    }
+    if (value.contains('blockhash')) return 'Network busy. Please try again';
+    if (value.contains('DioException')) {
+      return 'Could not reach Phoenix. Check your connection';
+    }
+    return value.replaceFirst('Exception: ', '');
+  }
+
+  static bool _hasPositionsOrOrders(Map<String, dynamic> trader) {
+    final positions = trader['positions'];
+    if (positions is List && positions.isNotEmpty) return true;
+    final orders = trader['limitOrders'];
+    if (orders is Map) {
+      for (final list in orders.values) {
+        if (list is List && list.isNotEmpty) return true;
+      }
+    }
+    return false;
+  }
+
+  static double _uiAmount(Object? value) {
+    if (value is Map) {
+      final raw = value['value'];
+      final decimals = value['decimals'];
+      if (raw is num && decimals is num) {
+        return raw / _pow10(decimals.toInt());
+      }
+      final ui = value['ui'];
+      if (ui is String) return double.tryParse(ui) ?? 0;
+    }
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value) ?? 0;
+    return 0;
+  }
+
+  static double _pow10(int n) {
+    var v = 1.0;
+    for (var i = 0; i < n; i++) {
+      v *= 10;
+    }
+    return v;
+  }
+
+  static int _toInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? 0;
+    return 0;
+  }
+
   Future<_PhoenixExchangeAccounts> _fetchExchangeAccounts() async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/v1/exchange/snapshot',
@@ -211,6 +848,8 @@ class PhoenixCollateralService {
       canonicalMint: _requiredString(exchange, 'canonicalMint'),
       usdcMint: _requiredString(exchange, 'usdcMint'),
       globalVault: _requiredString(exchange, 'globalVault'),
+      perpAssetMap: exchange['perpAssetMap'] as String?,
+      withdrawQueue: exchange['withdrawQueue'] as String?,
       globalTraderIndex: globalTraderIndex,
       activeTraderBuffer: activeTraderBuffer,
     );
@@ -316,7 +955,9 @@ class PhoenixCollateralService {
     String authority,
   ) async {
     if (_mwaService.connectedPublicKey == authority) {
-      final result = await _mwaService.signMessage(base64Encode(messageBytes));
+      final result = await _mwaService.signTransactionMessage(
+        Uint8List.fromList(messageBytes),
+      );
       if (!result.success || result.signature == null) {
         throw Exception('MWA signing failed: ${result.error ?? 'unknown'}');
       }
@@ -411,6 +1052,8 @@ class _PhoenixExchangeAccounts {
   final String canonicalMint;
   final String usdcMint;
   final String globalVault;
+  final String? perpAssetMap;
+  final String? withdrawQueue;
   final List<String> globalTraderIndex;
   final List<String> activeTraderBuffer;
 
@@ -420,7 +1063,117 @@ class _PhoenixExchangeAccounts {
     required this.canonicalMint,
     required this.usdcMint,
     required this.globalVault,
+    this.perpAssetMap,
+    this.withdrawQueue,
     required this.globalTraderIndex,
     required this.activeTraderBuffer,
   });
+}
+
+class PhoenixIdleAccount {
+  final String traderKey;
+  final int subaccountIndex;
+  final double collateral;
+
+  const PhoenixIdleAccount({
+    required this.traderKey,
+    required this.subaccountIndex,
+    required this.collateral,
+  });
+}
+
+/// Where a wallet's Phoenix money sits.
+class PhoenixWithdrawable {
+  /// Whether the wallet has a Phoenix cross account at all.
+  final bool registered;
+
+  /// What Phoenix lets the cross account withdraw right now.
+  final double crossWithdrawable;
+  final double crossCollateral;
+
+  /// Isolated accounts with collateral but no position or order. They are
+  /// swept back to the cross account as part of a withdrawal.
+  final List<PhoenixIdleAccount> idleAccounts;
+
+  /// Margin held by open positions and orders; it comes out when they close.
+  final double inOpenTrades;
+
+  const PhoenixWithdrawable({
+    required this.registered,
+    required this.crossWithdrawable,
+    required this.crossCollateral,
+    required this.idleAccounts,
+    required this.inOpenTrades,
+  });
+
+  static const empty = PhoenixWithdrawable(
+    registered: false,
+    crossWithdrawable: 0,
+    crossCollateral: 0,
+    idleAccounts: [],
+    inOpenTrades: 0,
+  );
+
+  double get idleTotal =>
+      idleAccounts.fold(0.0, (sum, a) => sum + a.collateral);
+
+  /// Everything that can come out now.
+  double get available => crossWithdrawable + idleTotal;
+
+  /// The most a withdrawal can ask for, in whole base units.
+  double get maxWithdraw =>
+      available > 0 ? (available * 1000000).floorToDouble() / 1000000 : 0;
+}
+
+class PhoenixWithdrawResult {
+  final bool success;
+
+  /// Null for a dry run.
+  final String? signature;
+
+  /// Taken out of Phoenix collateral (Phoenix's fee is charged on top).
+  final double withdrawnUsdc;
+
+  /// USDC that lands in the wallet, or at [sentTo].
+  final double receivedUsdc;
+  final String? sentTo;
+  final String? error;
+
+  const PhoenixWithdrawResult._({
+    required this.success,
+    this.signature,
+    this.withdrawnUsdc = 0,
+    this.receivedUsdc = 0,
+    this.sentTo,
+    this.error,
+  });
+
+  bool get isPreview => success && signature == null;
+
+  factory PhoenixWithdrawResult.success({
+    required String signature,
+    required double withdrawnUsdc,
+    required double receivedUsdc,
+    String? sentTo,
+  }) => PhoenixWithdrawResult._(
+    success: true,
+    signature: signature,
+    withdrawnUsdc: withdrawnUsdc,
+    receivedUsdc: receivedUsdc,
+    sentTo: sentTo,
+  );
+
+  factory PhoenixWithdrawResult.preview({
+    required double withdrawnUsdc,
+    required double receivedUsdc,
+    String? sentTo,
+  }) => PhoenixWithdrawResult._(
+    success: true,
+    withdrawnUsdc: withdrawnUsdc,
+    receivedUsdc: receivedUsdc,
+    sentTo: sentTo,
+  );
+
+  factory PhoenixWithdrawResult.failure(String error) =>
+      PhoenixWithdrawResult._(success: false, error: error);
 }

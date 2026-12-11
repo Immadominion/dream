@@ -11,6 +11,7 @@ import '../../../../core/utils/format_utils.dart';
 import '../../providers/account_provider.dart';
 import 'deposit_phoenix_collateral_sheet.dart';
 import 'receive_usdc_sheet.dart';
+import 'withdraw_phoenix_sheet.dart';
 import 'withdraw_usdc_sheet.dart';
 import '../../../../core/theme/dream_colors.dart';
 
@@ -111,6 +112,18 @@ class AccountBalanceCard extends ConsumerWidget {
                     context,
                     walletAddress: walletAddress,
                     initialAmountUsdc: walletUsdc > 0 ? walletUsdc : null,
+                  ),
+                ),
+              ),
+              SizedBox(width: 10.w),
+              Expanded(
+                child: _CollateralButton(
+                  label: 'Withdraw',
+                  icon: PhosphorIcons.wallet(),
+                  color: AppColors.primary,
+                  onTap: () => WithdrawPhoenixSheet.show(
+                    context,
+                    walletAddress: walletAddress,
                   ),
                 ),
               ),
