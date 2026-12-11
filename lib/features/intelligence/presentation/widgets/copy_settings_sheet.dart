@@ -97,7 +97,12 @@ class CopySettingsSheet extends ConsumerStatefulWidget {
 }
 
 class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
-  late double _copyUSDC;
+  /// Null while the field holds no amount the server would take.
+  double? _copyUSDC;
+
+  /// The last good amount, so the market check does not jump while typing.
+  late double _checkUSDC;
+  String? _amountProblem;
   late double _slippage;
   late double _stopLoss;
   final _usdcController = TextEditingController();
@@ -106,10 +111,26 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
   @override
   void initState() {
     super.initState();
-    _copyUSDC = widget.initial.copyUSDC;
-    _slippage = widget.initial.maxSlippage;
-    _stopLoss = widget.initial.stopLossRatio;
-    _usdcController.text = _copyUSDC.toStringAsFixed(0);
+    // Open inside the server's limits, so what is shown is what is sent.
+    final initial = widget.initial.clamped(maxStop: _maxStop);
+    _copyUSDC = initial.copyUSDC;
+    _checkUSDC = initial.copyUSDC;
+    _slippage = initial.maxSlippage;
+    _stopLoss = initial.stopLossRatio;
+    _usdcController.text = _formatAmount(initial.copyUSDC);
+  }
+
+  static String _formatAmount(double usdc) => usdc == usdc.roundToDouble()
+      ? usdc.toStringAsFixed(0)
+      : usdc.toStringAsFixed(2);
+
+  void _onAmountChanged(String text) {
+    final problem = copyAmountProblem(text);
+    setState(() {
+      _amountProblem = problem;
+      _copyUSDC = problem == null ? parseCopyAmount(text) : null;
+      if (_copyUSDC != null) _checkUSDC = _copyUSDC!;
+    });
   }
 
   @override
@@ -119,21 +140,23 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
     super.dispose();
   }
 
-  static const _minStop = 0.01;
+  static const _minStop = CopyLimits.minStopLoss;
   static const _maxStop = 0.5;
 
   /// One-tap amounts under the field, in USDC.
   static const _presets = [25.0, 50.0, 100.0, 250.0];
 
   void _confirm() {
+    final usdc = _copyUSDC;
+    if (usdc == null) return;
     HapticFeedback.mediumImpact();
     Navigator.of(context).pop();
     widget.onConfirm(
       CopySettings(
-        copyUSDC: _copyUSDC,
+        copyUSDC: usdc,
         maxSlippage: _slippage,
         stopLossRatio: _stopLoss,
-      ),
+      ).clamped(maxStop: _maxStop),
     );
   }
 
@@ -150,7 +173,11 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    setState(() => _copyUSDC = usdc);
+    setState(() {
+      _copyUSDC = usdc;
+      _checkUSDC = usdc;
+      _amountProblem = null;
+    });
   }
 
   /// [name] is the title the sheet shows: label, then domain, then address.
@@ -162,6 +189,8 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
 
   IconData get _confirmIcon => widget.blockedReason != null
       ? PhosphorIcons.lockSimple(PhosphorIconsStyle.fill)
+      : _amountProblem != null
+      ? PhosphorIcons.warningCircle(PhosphorIconsStyle.fill)
       : switch (widget.mode) {
           CopySheetMode.start => PhosphorIcons.copy(PhosphorIconsStyle.fill),
           CopySheetMode.update => PhosphorIcons.floppyDisk(
@@ -222,24 +251,19 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
                 _AmountField(
                   controller: _usdcController,
                   focusNode: _usdcFocus,
-                  onChanged: (v) {
-                    final parsed = double.tryParse(v);
-                    if (parsed != null && parsed > 0) {
-                      setState(() => _copyUSDC = parsed);
-                    }
-                  },
+                  onChanged: _onAmountChanged,
                 ),
                 SizedBox(height: 10.h),
                 _Presets(
                   values: _presets,
-                  current: _copyUSDC,
+                  current: _copyUSDC ?? -1,
                   onPick: _usePreset,
                 ),
                 SizedBox(height: 8.h),
                 Padding(
                   padding: EdgeInsets.symmetric(horizontal: 4.w),
                   child: Text(
-                    'USDC committed each time they open a trade.',
+                    'Per trade they open. ${CopyLimits.worstCase}',
                     style: DreamType.body(11.5.sp, color: colors.muted),
                   ),
                 ),
@@ -250,7 +274,7 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
                   BeforeYouCopyPanel(
                     targets: widget.checkTargets,
                     initialTargetKey: widget.focusTargetKey,
-                    sizeUsd: _copyUSDC,
+                    sizeUsd: _checkUSDC,
                     onUseStop: _useSuggestedStop,
                     currentStopPct: _stopLoss * 100,
                   ),
@@ -267,9 +291,9 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
                   valueText: '${(_slippage * 100).toStringAsFixed(1)}%',
                   accent: AppColors.primary,
                   value: _slippage,
-                  min: 0.001,
-                  max: 0.05,
-                  divisions: 49,
+                  min: CopyLimits.minSlippage,
+                  max: CopyLimits.maxSlippage,
+                  divisions: 19,
                   onChanged: (v) => setState(() => _slippage = v),
                 ),
                 SizedBox(height: 8.h),
@@ -290,11 +314,14 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
                 _ConfirmButton(
                   label:
                       widget.blockedReason ??
+                      _amountProblem ??
                       _confirmLabel(
                         leader.label ?? domain ?? leader.displayLabel,
                       ),
                   icon: _confirmIcon,
-                  onTap: widget.blockedReason == null ? _confirm : null,
+                  onTap: widget.blockedReason == null && _copyUSDC != null
+                      ? _confirm
+                      : null,
                 ),
               ],
             ),
@@ -621,6 +648,13 @@ class _AmountField extends StatelessWidget {
                 ),
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                  // Dollars and cents only: one point, two decimals.
+                  TextInputFormatter.withFunction(
+                    (old, next) =>
+                        RegExp(r'^\d{0,7}(\.\d{0,2})?$').hasMatch(next.text)
+                        ? next
+                        : old,
+                  ),
                 ],
                 onChanged: onChanged,
                 cursorColor: colors.primary,

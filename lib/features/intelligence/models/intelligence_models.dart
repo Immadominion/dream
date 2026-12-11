@@ -126,6 +126,42 @@ class LeaderPosition {
   }
 }
 
+/// The copy limits dream-server enforces; the copy sheet keeps inside them.
+abstract final class CopyLimits {
+  static const double minCopyUsd = 1;
+  static const double maxCopyUsd = 1000;
+  static const double minSlippage = 0.001;
+  static const double maxSlippage = 0.02;
+  static const double minStopLoss = 0.01;
+  static const double maxStopLoss = 0.90;
+  static const int maxCopiesPerDay = 10;
+  static const double maxOpenCollateralUsd = 3000;
+
+  /// The worst case, in one line.
+  static const String worstCase =
+      'Up to 10 copies a day, \$3,000 open at most.';
+}
+
+/// Why [text] is not a copy amount the server accepts, or null when it is.
+String? copyAmountProblem(String text) {
+  final value = parseCopyAmount(text);
+  if (value == null) return 'Enter an amount';
+  if (value < CopyLimits.minCopyUsd) return '\$1 minimum';
+  if (value > CopyLimits.maxCopyUsd) return '\$1,000 maximum';
+  return null;
+}
+
+/// The amount typed, or null when the field holds no number.
+double? parseCopyAmount(String text) {
+  final trimmed = text.trim();
+  if (!RegExp(r'^(\d+(\.\d{0,2})?|\.\d{1,2})$').hasMatch(trimmed)) {
+    return null;
+  }
+  final value = double.tryParse(trimmed);
+  if (value == null || !value.isFinite) return null;
+  return value;
+}
+
 class CopySettings {
   final double copyUSDC;
   final double maxSlippage; // e.g. 0.005 = 0.5%
@@ -142,6 +178,18 @@ class CopySettings {
     'maxSlippage': maxSlippage,
     'stopLossRatio': stopLossRatio,
   };
+
+  /// The same settings moved inside [CopyLimits] (and the sheet's slider
+  /// range for the stop, [maxStop]).
+  CopySettings clamped({double maxStop = CopyLimits.maxStopLoss}) =>
+      CopySettings(
+        copyUSDC: copyUSDC.clamp(CopyLimits.minCopyUsd, CopyLimits.maxCopyUsd),
+        maxSlippage: maxSlippage.clamp(
+          CopyLimits.minSlippage,
+          CopyLimits.maxSlippage,
+        ),
+        stopLossRatio: stopLossRatio.clamp(CopyLimits.minStopLoss, maxStop),
+      );
 
   factory CopySettings.fromJson(Map<String, dynamic> j) => CopySettings(
     copyUSDC: (j['copyUSDC'] as num?)?.toDouble() ?? 50.0,
@@ -249,6 +297,11 @@ class CopyTradingState {
   final bool isLoadingCredits;
   final bool isBuying;
 
+  /// A credit payment that was sent but not yet credited. Kept (and saved)
+  /// until the server adds the credits, so a failed call can be retried
+  /// without paying again.
+  final String? pendingCreditTx;
+
   const CopyTradingState({
     this.discover = const [],
     this.following = const [],
@@ -263,6 +316,7 @@ class CopyTradingState {
     this.pointsLoaded = false,
     this.isLoadingCredits = false,
     this.isBuying = false,
+    this.pendingCreditTx,
   });
 
   bool get hasPoints => points > 0;
@@ -283,6 +337,8 @@ class CopyTradingState {
     bool? pointsLoaded,
     bool? isLoadingCredits,
     bool? isBuying,
+    String? pendingCreditTx,
+    bool clearPendingCreditTx = false,
   }) => CopyTradingState(
     discover: discover ?? this.discover,
     following: following ?? this.following,
@@ -300,6 +356,9 @@ class CopyTradingState {
     pointsLoaded: pointsLoaded ?? this.pointsLoaded,
     isLoadingCredits: isLoadingCredits ?? this.isLoadingCredits,
     isBuying: isBuying ?? this.isBuying,
+    pendingCreditTx: clearPendingCreditTx
+        ? null
+        : (pendingCreditTx ?? this.pendingCreditTx),
   );
 }
 

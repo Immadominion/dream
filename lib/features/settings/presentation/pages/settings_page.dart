@@ -8,6 +8,7 @@ import '../../../../core/constants/app_constants.dart';
 import '../../../../core/providers/auth/client_auth_provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/dream_colors.dart';
+import '../widgets/automatic_trading_tile.dart';
 import '../widgets/settings_notifications_tile.dart';
 import '../widgets/settings_tiles.dart';
 import '../widgets/theme_toggle_tile.dart';
@@ -62,6 +63,7 @@ class SettingsPage extends ConsumerWidget {
                     subtitle: 'Perpetuals on Solana',
                   ),
                   const SettingsFlightBuilderTile(),
+                  if (walletAddress.isNotEmpty) const AutomaticTradingTile(),
                   SizedBox(height: 20.h),
 
                   // Earn section — broadcaster revenue share

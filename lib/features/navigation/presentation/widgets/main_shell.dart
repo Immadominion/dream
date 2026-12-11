@@ -202,7 +202,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                   header: _ShellTopBar(currentIndex: currentIndex),
                   body:
                       // Lazy IndexedStack: only mount tabs after the user
-                      // visits them. This avoids hammering Phoenix/Helius on
+                      // visits them. This avoids hammering Phoenix and Solana RPC on
                       // app start.
                       NotificationListener<ScrollNotification>(
                         onNotification: _handleShellScrollNotification,

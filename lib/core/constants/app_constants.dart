@@ -2,19 +2,6 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 /// App-wide constants and configuration values
 class AppConstants {
-  // DEPRECATED: Backend API configuration - NOT USED in production
-  // Kept for legacy services that haven't been fully migrated yet
-  // Token launches now use Bags API directly (see TokenLaunchService)
-  static const String _defaultApiBaseUrl = 'http://localhost:3000/';
-  static String get apiBaseUrl =>
-      dotenv.get('DREAM_API_BASE_URL', fallback: _defaultApiBaseUrl);
-
-  static Uri apiUri(String path) {
-    final sanitizedPath = path.startsWith('/') ? path.substring(1) : path;
-    final base = apiBaseUrl.endsWith('/') ? apiBaseUrl : '$apiBaseUrl/';
-    return Uri.parse('$base$sanitizedPath');
-  }
-
   // Privy Configuration
   static const String _defaultPrivyHost = 'https://auth.privy.io';
   static String get privyAppId => dotenv.get('PRIVY_APP_ID', fallback: '');
@@ -112,25 +99,19 @@ class AppConstants {
   // Legacy Bags API — kept until Bags-dependent features are fully removed
   static const String bagsApiBaseUrl = 'https://public-api-v2.bags.fm/api/v1';
   static const String bagsWebSocketUrl = 'wss://restream.bags.fm';
-  static const String solanaRpcUrl = 'https://api.mainnet-beta.solana.com';
   static const String jupiterApiBaseUrl = 'https://api.jup.ag';
   static const String jupiterLiteApiBaseUrl = 'https://lite-api.jup.ag';
 
   static String get jupiterApiKey =>
       dotenv.get('JUPITER_API_KEY', fallback: '');
 
-  /// Helius RPC URL for Solana RPC calls (getBalance, etc.)
-  static String get heliusRpcUrl {
-    final apiKey = dotenv.get('HELIUS_API_KEY', fallback: '');
-    if (apiKey.isEmpty) return solanaRpcUrl;
-    return 'https://mainnet.helius-rpc.com/?api-key=$apiKey';
+  /// Solana JSON-RPC, through dream-server's proxy. The server holds the
+  /// RPC provider key; the app sends plain JSON-RPC 2.0 over HTTPS and
+  /// never opens an RPC websocket (see core/services/solana/solana_rpc.dart).
+  static String get solanaRpcProxyUrl {
+    final base = dreamServerUrl;
+    return base.endsWith('/') ? '${base}v1/rpc' : '$base/v1/rpc';
   }
-
-  /// Helius API URL for REST API calls (transactions, token-metadata, etc.)
-  static String get heliusApiUrl => 'https://api.helius.xyz/v0';
-
-  /// Helius API Key for query parameters
-  static String get heliusApiKey => dotenv.get('HELIUS_API_KEY', fallback: '');
 
   // =========================================================================
   // SUPABASE NOTIFICATION BACKEND

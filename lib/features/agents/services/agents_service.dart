@@ -1,9 +1,10 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers/auth/client_auth_provider.dart';
 import '../../../core/services/logger_service.dart';
-import '../../intelligence/services/copy_engine_service.dart';
+import '../../../core/services/wallet/wallet_auth.dart';
 import '../../intelligence/services/smart_copy_service.dart';
 import '../data/agent_fixtures.dart';
 import '../models/agent_models.dart';
@@ -17,9 +18,11 @@ import '../models/agent_models.dart';
 //
 //   --dart-define=SMART_COPY_SERVER_URL=http://127.0.0.1:3102
 //
-// While the server has no agents API (the roster answers 404), or when a
-// review build asks for fixtures (--dart-define=SMART_COPY_FIXTURES=true),
-// the screens run on sample data and say so ("SAMPLE DATA").
+// In a debug or profile build, while the server has no agents API (the
+// roster answers 404), or when the build asks for fixtures
+// (--dart-define=SMART_COPY_FIXTURES=true), the screens run on sample data
+// and say so ("SAMPLE DATA"). A release build never does: a 404 there is an
+// error like any other.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// What went wrong, as the contract names it, plus the transport failures.
@@ -27,6 +30,20 @@ enum AgentErrorCode {
   needsDelegation('needs_delegation'),
   noCredits('no_credits'),
   budgetTooSmall('budget_too_small'),
+
+  /// 400: over the largest budget ($10,000).
+  budgetTooLarge('budget_too_large'),
+
+  /// 409: a live budget over the free Phoenix collateral plus wallet USDC.
+  /// The server's message carries the amounts.
+  insufficientFunds('insufficient_funds'),
+
+  /// 503: Phoenix could not be read to check the budget.
+  balanceUnavailable('balance_unavailable'),
+
+  /// 401: a live money action needs a fresh wallet signature. The request
+  /// is signed again and sent once more before this reaches anyone.
+  freshSignatureRequired('fresh_signature_required'),
   tooManyAgents('too_many_agents'),
 
   /// 409: the agent's record does not qualify for live money yet.
@@ -63,13 +80,22 @@ class AgentsApiException implements Exception {
 
   /// Worth asking again on its own.
   bool get isRetryable =>
-      code == AgentErrorCode.network || code == AgentErrorCode.server;
+      code == AgentErrorCode.network ||
+      code == AgentErrorCode.server ||
+      code == AgentErrorCode.balanceUnavailable;
 
   static String defaultMessage(AgentErrorCode code) => switch (code) {
     AgentErrorCode.needsDelegation =>
       'Live agents need permission to trade from your Dream wallet.',
     AgentErrorCode.noCredits => 'Live trades use credits. You have none left.',
     AgentErrorCode.budgetTooSmall => 'The smallest budget is \$10.',
+    AgentErrorCode.budgetTooLarge => 'The largest budget is \$10,000.',
+    AgentErrorCode.insufficientFunds =>
+      'That budget is more than you have free on Phoenix and in your wallet.',
+    AgentErrorCode.balanceUnavailable =>
+      'Couldn\'t check your balance on Phoenix. Try again.',
+    AgentErrorCode.freshSignatureRequired =>
+      'Couldn\'t confirm with your wallet. Try again.',
     AgentErrorCode.tooManyAgents =>
       'You can run $kMaxActiveAgents agents at once. Stop one to start another.',
     AgentErrorCode.practiceOnly => 'This agent can only practice for now.',
@@ -119,9 +145,12 @@ abstract interface class AgentsSource {
   });
 }
 
-/// Signs wallet-auth headers with the same scheme as the copy engine, and
-/// keeps them for a few minutes (the server accepts a 5-minute window) so a
-/// wallet app is not asked to sign on every refresh.
+/// Signs wallet-auth headers for the agents API.
+///
+/// Legacy headers are kept for a few minutes (the server accepts a 5-minute
+/// window) so a wallet app is not asked to sign on every refresh. Bound v1
+/// headers, for live money actions, are signed fresh for every request and
+/// never kept.
 class AgentsAuth {
   AgentsAuth(this._ref);
 
@@ -132,11 +161,16 @@ class AgentsAuth {
   Map<String, String>? _headers;
   DateTime? _signedAt;
 
-  Future<Map<String, String>> headers() async {
+  String _currentWallet() {
     final wallet = _ref.read(clientAuthProvider).walletAddress;
     if (wallet == null || wallet.isEmpty) {
       throw AgentsApiException.of(AgentErrorCode.signedOut);
     }
+    return wallet;
+  }
+
+  Future<Map<String, String>> headers() async {
+    final wallet = _currentWallet();
     final at = _signedAt;
     if (_wallet == wallet &&
         _headers != null &&
@@ -145,14 +179,27 @@ class AgentsAuth {
       return _headers!;
     }
     final headers = await _ref
-        .read(copyEngineServiceProvider)
-        .authHeaders(wallet);
-    if ((headers['X-Wallet-Signature'] ?? '').isNotEmpty) {
+        .read(walletAuthSignerProvider)
+        .legacyHeaders(wallet);
+    if ((headers[kWalletAuthHeaderSignature] ?? '').isNotEmpty) {
       _wallet = wallet;
       _headers = headers;
       _signedAt = DateTime.now();
     }
     return headers;
+  }
+
+  /// Fresh bound v1 headers for one request ([path] without its query,
+  /// [body] the exact bytes sent). Single-use: never kept or reused.
+  Future<Map<String, String>> boundHeaders(
+    String method,
+    String path,
+    List<int>? body,
+  ) {
+    final wallet = _currentWallet();
+    return _ref
+        .read(walletAuthSignerProvider)
+        .boundHeaders(wallet, method: method, path: path, body: body);
   }
 
   /// After a 401 the cached signature is dropped and signed again.
@@ -163,14 +210,28 @@ class AgentsAuth {
 }
 
 /// Talks to dream-server.
+///
+/// Live money actions are signed with bound auth v1 (see
+/// core/services/wallet/wallet_auth.dart): hiring a live agent, and changing,
+/// resuming or approving a trade for one. Which agents are live is learned
+/// from every agent the server returns; an agent the app has not seen yet is
+/// sent with the cached signature, and if the server answers
+/// `fresh_signature_required` the request is signed fresh and sent once more.
 class HttpAgentsSource implements AgentsSource {
   HttpAgentsSource({
     required LoggerService logger,
     required Future<Map<String, String>> Function() authHeaders,
+    Future<Map<String, String>> Function(
+      String method,
+      String path,
+      List<int>? body,
+    )?
+    boundAuthHeaders,
     void Function()? onUnauthorized,
     Dio? dio,
   }) : _logger = logger,
        _authHeaders = authHeaders,
+       _boundAuthHeaders = boundAuthHeaders,
        _onUnauthorized = onUnauthorized,
        _dio =
            dio ??
@@ -186,8 +247,27 @@ class HttpAgentsSource implements AgentsSource {
 
   final LoggerService _logger;
   final Future<Map<String, String>> Function() _authHeaders;
+  final Future<Map<String, String>> Function(
+    String method,
+    String path,
+    List<int>? body,
+  )?
+  _boundAuthHeaders;
   final void Function()? _onUnauthorized;
   final Dio _dio;
+
+  /// Ids of agents the server has said are live.
+  final Set<String> _liveIds = {};
+
+  bool _isLive(String agentId) => _liveIds.contains(agentId);
+
+  void _remember(Agent agent) {
+    if (agent.mode == AgentMode.live) {
+      _liveIds.add(agent.id);
+    } else {
+      _liveIds.remove(agent.id);
+    }
+  }
 
   @override
   bool get isSample => false;
@@ -199,16 +279,30 @@ class HttpAgentsSource implements AgentsSource {
   }
 
   @override
-  Future<List<Agent>> fetchAgents() async =>
-      Agent.listFromJson(await _send('GET', '/v1/agents'));
+  Future<List<Agent>> fetchAgents() async {
+    final agents = Agent.listFromJson(await _send('GET', '/v1/agents'));
+    agents.forEach(_remember);
+    return agents;
+  }
 
   @override
-  Future<Agent> hire(HireRequest request) async =>
-      _agent(await _send('POST', '/v1/agents', body: request.toJson()));
+  Future<Agent> hire(HireRequest request) async => _agent(
+    await _send(
+      'POST',
+      '/v1/agents',
+      body: request.toJson(),
+      bound: request.mode == AgentMode.live,
+    ),
+  );
 
   @override
   Future<Agent> update(String agentId, AgentUpdate update) async => _agent(
-    await _send('PATCH', '/v1/agents/${_id(agentId)}', body: update.toJson()),
+    await _send(
+      'PATCH',
+      '/v1/agents/${_id(agentId)}',
+      body: update.toJson(),
+      bound: _isLive(agentId),
+    ),
   );
 
   @override
@@ -216,8 +310,13 @@ class HttpAgentsSource implements AgentsSource {
       _agent(await _send('POST', '/v1/agents/${_id(agentId)}/pause'));
 
   @override
-  Future<Agent> resume(String agentId) async =>
-      _agent(await _send('POST', '/v1/agents/${_id(agentId)}/resume'));
+  Future<Agent> resume(String agentId) async => _agent(
+    await _send(
+      'POST',
+      '/v1/agents/${_id(agentId)}/resume',
+      bound: _isLive(agentId),
+    ),
+  );
 
   @override
   Future<Agent> stop(String agentId) async => _agent(
@@ -255,6 +354,7 @@ class HttpAgentsSource implements AgentsSource {
       'POST',
       '/v1/agents/${_id(agentId)}/proposals/${_id(eventId)}/'
           '${approve ? 'approve' : 'decline'}',
+      bound: approve && _isLive(agentId),
     );
     final event = AgentEvent.fromJson(data);
     if (event == null) {
@@ -266,6 +366,7 @@ class HttpAgentsSource implements AgentsSource {
   Agent _agent(Map<String, dynamic> data) {
     final agent = Agent.fromJson(data);
     if (agent == null) throw AgentsApiException.of(AgentErrorCode.unknown);
+    _remember(agent);
     return agent;
   }
 
@@ -275,26 +376,63 @@ class HttpAgentsSource implements AgentsSource {
     String method,
     String path, {
     bool auth = true,
+    bool bound = false,
     Map<String, dynamic>? query,
     Object? body,
   }) async {
+    final signedPath = requestPathFor(_dio.options.baseUrl, path);
+    // Encoded once: the bytes signed (v1 hashes them) are the bytes sent,
+    // on the retry too.
+    final bytes = encodeJsonBody(body);
+    final boundHeaders = _boundAuthHeaders;
+    // v1 is signed anew on every call; the server takes each one once.
+    Future<Map<String, String>> sign(bool fresh) =>
+        fresh && boundHeaders != null
+        ? boundHeaders(method.toUpperCase(), signedPath, bytes)
+        : _authHeaders();
+
+    Future<Response<dynamic>> request(Map<String, String>? headers) =>
+        _dio.request<dynamic>(
+          path,
+          queryParameters: query,
+          data: bytes,
+          options: Options(
+            method: method,
+            headers: headers,
+            contentType: bytes == null ? null : Headers.jsonContentType,
+          ),
+        );
+
     try {
-      final headers = auth ? await _authHeaders() : null;
-      final resp = await _dio.request<dynamic>(
-        path,
-        queryParameters: query,
-        data: body,
-        options: Options(method: method, headers: headers),
-      );
+      Response<dynamic> resp;
+      try {
+        resp = await request(auth ? await sign(bound) : null);
+      } on DioException catch (e) {
+        // The route wants a fresh bound signature: sign it and ask once more.
+        if (!auth || boundHeaders == null || !isFreshSignatureRequired(e)) {
+          rethrow;
+        }
+        resp = await request(await sign(true));
+      }
       final data = resp.data;
       if (data is Map) return data.cast<String, dynamic>();
       throw AgentsApiException.of(AgentErrorCode.unknown);
+    } on WalletSignatureException {
+      throw AgentsApiException.of(AgentErrorCode.unauthorized);
     } on DioException catch (e) {
       final status = e.response?.statusCode;
       _logger.warning('$method $path failed ($status)', tag: '[Agents]');
       throw _mapError(e, status);
     }
   }
+
+  static const _serverWords = {
+    AgentErrorCode.unknown,
+    AgentErrorCode.practiceOnly,
+    AgentErrorCode.budgetTooLarge,
+    AgentErrorCode.insufficientFunds,
+    AgentErrorCode.balanceUnavailable,
+  };
 
   AgentsApiException _mapError(DioException e, int? status) {
     final body = e.response?.data;
@@ -304,11 +442,10 @@ class HttpAgentsSource implements AgentsSource {
       return AgentsApiException(
         named,
         // The contract's codes have app wording; the server's message is
-        // kept only for codes the app does not word itself, and for
-        // practice_only, where it is the reason live is blocked.
-        (named == AgentErrorCode.unknown ||
-                    named == AgentErrorCode.practiceOnly) &&
-                (message?.isNotEmpty ?? false)
+        // kept where it says more than the app can: codes the app does not
+        // word itself, practice_only (why live is blocked), and the budget
+        // and balance checks (they carry the amounts).
+        _serverWords.contains(named) && (message?.isNotEmpty ?? false)
             ? message!
             : AgentsApiException.defaultMessage(named),
         status: status,
@@ -344,14 +481,21 @@ class AgentsBackend {
     required AgentsSource server,
     required AgentsSource sample,
     bool forceSample = false,
+    bool allowSampleFallback = !kReleaseMode,
   }) : _server = server,
        _sample = sample,
        _forceSample = forceSample,
+       _allowSampleFallback = allowSampleFallback,
        _useSample = forceSample;
 
   final AgentsSource _server;
   final AgentsSource _sample;
   final bool _forceSample;
+
+  /// Whether a 404 on the roster switches to sample data. Never in a
+  /// release build: there a missing agents API is an error, so no one is
+  /// shown pretend agents as if they were real.
+  final bool _allowSampleFallback;
   bool _useSample;
   bool _resolved = false;
   Future<List<RosterAgent>>? _rosterInFlight;
@@ -375,7 +519,7 @@ class AgentsBackend {
       _resolved = true;
       return roster;
     } on AgentsApiException catch (e) {
-      if (e.code != AgentErrorCode.notFound) rethrow;
+      if (e.code != AgentErrorCode.notFound || !_allowSampleFallback) rethrow;
       _useSample = true;
       _resolved = true;
       return _sample.fetchRoster();
@@ -400,6 +544,7 @@ final agentsBackendProvider = Provider<AgentsBackend>((ref) {
     server: HttpAgentsSource(
       logger: ref.watch(loggerServiceProvider),
       authHeaders: auth.headers,
+      boundAuthHeaders: auth.boundHeaders,
       onUnauthorized: auth.forget,
     ),
     sample: SampleAgentsSource(),

@@ -162,72 +162,60 @@ class PrivyWalletManager {
     return wallet?.embeddedWallet.id;
   }
 
-  /// Grants the always-on copy engine permission to transact from the embedded
-  /// wallet by attaching the server's key-quorum signer, scoped to the supplied
-  /// Phoenix-only [policyIds]. This is the on-device consent step the user
-  /// takes before server-side mirroring can run while the app is closed.
+  /// Lets dream-server trade from the embedded wallet by attaching its
+  /// key-quorum signer, limited to the Phoenix-only [policyIds]. This is the
+  /// on-device consent step before server-side trading can run while the
+  /// app is closed.
   ///
-  /// Returns true on success. Server signing remains impossible until this
-  /// succeeds.
+  /// Fails closed: with no policy, nothing is attached. A signer that is
+  /// already on the wallet is replaced (removed, then added with the
+  /// policy), because the SDK cannot read which policies it carries.
+  ///
+  /// Returns true only when the signer is on the wallet with the policy.
   Future<bool> attachServerSigner({
     required String signerId,
-    List<String> policyIds = const [],
+    required List<String> policyIds,
   }) async {
-    try {
-      final wallet = await getOrCreateWallet();
-      if (wallet == null) {
-        _logger.error('Cannot attach signer: no embedded wallet');
-        return false;
-      }
-
-      final result = await wallet.embeddedWallet.addSigner(
-        privy.SignerInput(
-          signerId: signerId,
-          policyIds: policyIds.isEmpty ? null : policyIds,
-        ),
-      );
-
-      if (result is privy.Success<void>) {
-        _logger.info('Server signer attached', tag: 'WalletManager');
-        return true;
-      }
-      if (result is privy.Failure<void>) {
-        final message = result.error.message;
-        // Privy rejects re-adding a signer that is already on the wallet with a
-        // "Duplicate signer(s)" 400. That means the signer is ALREADY attached,
-        // so server signing is enabled — treat it as success and let the caller
-        // persist the consent key so it stops retrying.
-        if (_isAlreadyAttachedError(message)) {
-          _logger.info(
-            'Server signer already attached (Privy reported duplicate)',
-            tag: 'WalletManager',
-          );
-          return true;
-        }
-        _logger.error('Failed to attach server signer: $message');
-      }
-      return false;
-    } catch (error) {
-      if (_isAlreadyAttachedError(error.toString())) {
-        _logger.info(
-          'Server signer already attached (duplicate on add)',
-          tag: 'WalletManager',
-        );
-        return true;
-      }
-      _logger.error('Failed to attach server signer', error: error);
+    if (signerId.isEmpty || policyIds.isEmpty) {
+      _logger.error('Refusing to attach a server signer with no policy');
       return false;
     }
-  }
+    final wallet = await getOrCreateWallet();
+    if (wallet == null) {
+      _logger.error('Cannot attach signer: no embedded wallet');
+      return false;
+    }
+    final embedded = wallet.embeddedWallet;
 
-  /// True when Privy rejects an `addSigner` because the signer is already
-  /// present on the wallet. This is a benign, idempotent outcome — the signer
-  /// is attached, so the consent step should be considered complete.
-  bool _isAlreadyAttachedError(String message) {
-    final lower = message.toLowerCase();
-    return lower.contains('duplicate signer') ||
-        lower.contains('already been added') ||
-        lower.contains('already added');
+    Future<String?> add(String id, List<String> policies) async {
+      try {
+        final result = await embedded.addSigner(
+          privy.SignerInput(signerId: id, policyIds: policies),
+        );
+        if (result is privy.Success<void>) return null;
+        if (result is privy.Failure<void>) return result.error.message;
+        return 'Unknown Privy response';
+      } catch (error) {
+        return error.toString();
+      }
+    }
+
+    Future<bool> remove(String id) async {
+      try {
+        return await embedded.removeSigner(id) is privy.Success<void>;
+      } catch (error) {
+        _logger.error('Failed to remove server signer', error: error);
+        return false;
+      }
+    }
+
+    return attachSignerWithPolicy(
+      signerId: signerId,
+      policyIds: policyIds,
+      add: add,
+      remove: remove,
+      logger: _logger,
+    );
   }
 
   /// Revokes the server's signer from the embedded wallet, disabling all
@@ -319,4 +307,63 @@ class PrivyWalletManager {
         normalized.contains('notready') ||
         normalized.contains('not ready');
   }
+}
+
+/// Privy rejected `addSigner` because the signer is already on the wallet.
+bool isDuplicateSignerError(String message) {
+  final lower = message.toLowerCase();
+  return lower.contains('duplicate signer') ||
+      lower.contains('already been added') ||
+      lower.contains('already added');
+}
+
+/// The attach rules, apart from the SDK so they can be tested.
+///
+/// [add] returns null on success or the error message; [remove] returns
+/// whether the signer was removed.
+///  - No policy: nothing is attached, false.
+///  - Added: true.
+///  - Already on the wallet: its policies cannot be read, so it is removed
+///    and added again with [policyIds]. If either step fails the answer is
+///    false; a failed re-add leaves no server signer, which is the safe side.
+///  - Any other error: false.
+Future<bool> attachSignerWithPolicy({
+  required String signerId,
+  required List<String> policyIds,
+  required Future<String?> Function(String signerId, List<String> policyIds)
+  add,
+  required Future<bool> Function(String signerId) remove,
+  LoggerService? logger,
+}) async {
+  if (signerId.isEmpty || policyIds.isEmpty) {
+    logger?.error('Server signer not attached: no policy');
+    return false;
+  }
+  final policies = List<String>.unmodifiable(policyIds);
+
+  final error = await add(signerId, policies);
+  if (error == null) {
+    logger?.info('Server signer attached', tag: 'WalletManager');
+    return true;
+  }
+  if (!isDuplicateSignerError(error)) {
+    logger?.error('Failed to attach server signer: $error');
+    return false;
+  }
+
+  logger?.info(
+    'Server signer already on the wallet; replacing it with the policy',
+    tag: 'WalletManager',
+  );
+  if (!await remove(signerId)) {
+    logger?.error('Could not replace the existing server signer');
+    return false;
+  }
+  final retry = await add(signerId, policies);
+  if (retry == null) {
+    logger?.info('Server signer re-attached with policy', tag: 'WalletManager');
+    return true;
+  }
+  logger?.error('Failed to re-attach server signer: $retry');
+  return false;
 }

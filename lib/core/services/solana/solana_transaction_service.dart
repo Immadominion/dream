@@ -8,6 +8,7 @@ import 'package:solana/solana.dart' as solana;
 import '../logger_service.dart';
 import '../wallet/privy_wallet_manager.dart';
 import '../../constants/app_constants.dart';
+import 'solana_rpc.dart';
 
 /// Provider for Solana transaction service
 final solanaTransactionServiceProvider = Provider<SolanaTransactionService>((
@@ -38,22 +39,15 @@ class TransactionResult {
 class SolanaTransactionService {
   final LoggerService _logger;
   final PrivyWalletManager _walletManager;
-  late final solana.SolanaClient _solanaClient;
+  final solana.RpcClient _rpc;
 
   SolanaTransactionService({
     required LoggerService logger,
     required PrivyWalletManager walletManager,
+    solana.RpcClient? rpc,
   }) : _logger = logger,
-       _walletManager = walletManager {
-    // Initialize Solana client with Helius RPC
-    _solanaClient = solana.SolanaClient(
-      rpcUrl: Uri.parse(AppConstants.heliusRpcUrl),
-      websocketUrl: Uri.parse(
-        AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
-      ),
-    );
-    _logger.info('Solana client initialized with Helius RPC', tag: 'SolanaTx');
-  }
+       _walletManager = walletManager,
+       _rpc = rpc ?? createSolanaRpcClient();
 
   /// Get user's wallet from Privy
   Future<WalletInfo?> getWallet() async {
@@ -176,7 +170,7 @@ class SolanaTransactionService {
     );
 
     // Send transaction with confirmed commitment
-    final txSignature = await _solanaClient.rpcClient.sendTransaction(
+    final txSignature = await _rpc.sendTransaction(
       signedTxBase64,
       preflightCommitment: solana.Commitment.confirmed,
     );
@@ -210,7 +204,7 @@ class SolanaTransactionService {
   /// Get SOL balance for an address
   Future<double> getSolBalance(String address) async {
     try {
-      final balance = await _solanaClient.rpcClient.getBalance(address);
+      final balance = await _rpc.getBalance(address);
       return balance.value / 1e9; // Convert lamports to SOL
     } catch (error) {
       _logger.error('Failed to get SOL balance', error: error, tag: 'SolanaTx');
@@ -220,8 +214,8 @@ class SolanaTransactionService {
 
   /// Get USDC balance for a wallet address.
   ///
-  /// Uses `getTokenAccountsByOwner` JSON-RPC via Helius to find the wallet's
-  /// USDC associated token account and return the human-readable balance.
+  /// Uses `getTokenAccountsByOwner` (through the RPC proxy) to find the
+  /// wallet's USDC token accounts and return the human-readable balance.
   static const _usdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
   Future<double> getUsdcBalance(String walletAddress) async {
@@ -239,7 +233,7 @@ class SolanaTransactionService {
           tag: 'SolanaTx',
         );
         final response = await dio.post<Map<String, dynamic>>(
-          AppConstants.heliusRpcUrl,
+          AppConstants.solanaRpcProxyUrl,
           data: {
             'jsonrpc': '2.0',
             'id': 1,
@@ -252,6 +246,10 @@ class SolanaTransactionService {
           },
         );
 
+        final rpcError = response.data?['error'];
+        if (rpcError != null) {
+          throw StateError('getTokenAccountsByOwner failed: $rpcError');
+        }
         final result = response.data?['result'] as Map<String, dynamic>?;
         final accounts = result?['value'] as List<dynamic>? ?? [];
 

@@ -3,6 +3,3 @@
 
 // Custom URL scheme for OAuth redirects (if needed for future features)
 const String appUrlScheme = 'dreamapp';
-
-// Solana RPC endpoint for blockchain interactions
-const String solanaRpcUrl = 'https://api.mainnet-beta.solana.com';

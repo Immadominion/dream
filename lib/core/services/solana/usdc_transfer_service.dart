@@ -2,13 +2,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:solana/dto.dart' show Encoding;
 import 'package:solana/encoder.dart';
 import 'package:solana/solana.dart' as solana;
 
-import '../../constants/app_constants.dart';
 import '../logger_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import 'destination_check.dart';
+import 'solana_rpc.dart';
 import 'solana_transaction_service.dart';
 
 /// Service for sending USDC (SPL token transfers) from the user's connected
@@ -24,30 +26,25 @@ class UsdcTransferService {
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
   final SolanaTransactionService _baseTxService; // for wallet-type detection
-  late final solana.SolanaClient _solana;
+  final solana.RpcClient _rpc;
 
   UsdcTransferService({
     required LoggerService logger,
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
     required SolanaTransactionService baseTxService,
+    solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
-       _baseTxService = baseTxService {
-    _solana = solana.SolanaClient(
-      rpcUrl: Uri.parse(AppConstants.heliusRpcUrl),
-      websocketUrl: Uri.parse(
-        AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
-      ),
-    );
-  }
+       _baseTxService = baseTxService,
+       _rpc = rpc ?? createSolanaRpcClient();
 
   /// Send [amountUsdc] USDC from [fromOwner] to [toOwner].
   ///
-  /// - Verifies the destination address is a valid base58 Solana pubkey.
-  /// - Derives both owners' USDC associated token accounts.
-  /// - Auto-creates the recipient's USDC ATA if missing (fee payer = sender).
+  /// - Looks the destination up on-chain: a wallet receives at its USDC
+  ///   associated token account (created if missing, fee payer = sender), a
+  ///   USDC token account receives directly, anything else is refused.
   /// - Submits a single legacy transaction signed by the user's wallet.
   Future<TransactionResult> sendUsdc({
     required String fromOwner,
@@ -83,10 +80,6 @@ class UsdcTransferService {
         owner: fromPk,
         mint: mintPk,
       );
-      final toAta = await solana.findAssociatedTokenAddress(
-        owner: toPk,
-        mint: mintPk,
-      );
 
       // Convert amount → base units (USDC has 6 decimals)
       final amountBase = (amountUsdc * 1e6).round();
@@ -100,31 +93,52 @@ class UsdcTransferService {
         );
       }
 
-      // Check whether recipient ATA exists
-      final recipientHasAta = await _solana.hasAssociatedTokenAccount(
-        owner: toPk,
-        mint: mintPk,
-        commitment: solana.Commitment.confirmed,
+      // What the destination is decides where the USDC lands.
+      final destination = await checkUsdcDestination(
+        _rpc,
+        toOwner,
+        usdcMint: usdcMint,
       );
-
-      _logger.info(
-        'USDC transfer: $amountUsdc to $toOwner '
-        '(recipient ATA exists: $recipientHasAta)',
-        tag: 'UsdcTransfer',
-      );
-
-      // Build instructions
-      final instructions = <Instruction>[];
-      if (!recipientHasAta) {
-        instructions.add(
-          solana.AssociatedTokenAccountInstruction.createAccount(
-            funder: fromPk,
-            address: toAta,
-            owner: toPk,
-            mint: mintPk,
-          ),
+      if (destination.isRefused) {
+        return TransactionResult.failure(
+          destination.reason ?? DestinationMessages.program,
         );
       }
+      if (destination.kind == DestinationKind.usdcTokenAccount &&
+          destination.address == fromAta.toBase58()) {
+        return TransactionResult.failure('Cannot send to the same wallet');
+      }
+
+      final instructions = <Instruction>[];
+      final solana.Ed25519HDPublicKey toAta;
+      if (destination.kind == DestinationKind.usdcTokenAccount) {
+        toAta = toPk;
+      } else {
+        toAta = await solana.findAssociatedTokenAddress(
+          owner: toPk,
+          mint: mintPk,
+        );
+        final ataInfo = await _rpc.getAccountInfo(
+          toAta.toBase58(),
+          encoding: Encoding.base64,
+          commitment: solana.Commitment.confirmed,
+        );
+        if (ataInfo.value == null) {
+          instructions.add(
+            solana.AssociatedTokenAccountInstruction.createAccount(
+              funder: fromPk,
+              address: toAta,
+              owner: toPk,
+              mint: mintPk,
+            ),
+          );
+        }
+      }
+
+      _logger.info(
+        'USDC transfer: $amountUsdc to $toOwner (${destination.kind.name})',
+        tag: 'UsdcTransfer',
+      );
       instructions.add(
         solana.TokenInstruction.transferChecked(
           amount: amountBase,
@@ -137,7 +151,7 @@ class UsdcTransferService {
       );
 
       // Compile message
-      final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+      final blockhashResp = await _rpc.getLatestBlockhash(
         commitment: solana.Commitment.confirmed,
       );
       final message = solana.Message(instructions: instructions);
@@ -157,7 +171,7 @@ class UsdcTransferService {
       builder.add(messageBytes);
       final txBase64 = base64Encode(builder.toBytes());
 
-      final txSig = await _solana.rpcClient.sendTransaction(
+      final txSig = await _rpc.sendTransaction(
         txBase64,
         preflightCommitment: solana.Commitment.confirmed,
       );

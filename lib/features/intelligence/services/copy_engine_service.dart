@@ -1,22 +1,15 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/logger_service.dart';
-import '../../../core/services/phoenix/phoenix_auth_service.dart';
-import '../../../core/services/wallet/mwa_wallet_service.dart';
-import '../../../core/services/wallet/privy_wallet_manager.dart';
+import '../../../core/services/wallet/wallet_auth.dart';
 import '../models/intelligence_models.dart';
 
 final copyEngineServiceProvider = Provider<CopyEngineService>((ref) {
   return CopyEngineService(
     logger: ref.watch(loggerServiceProvider),
-    privyWallet: ref.watch(privyWalletManagerProvider),
-    mwaService: ref.watch(mwaWalletServiceProvider),
-    phoenixAuthService: ref.watch(phoenixAuthServiceProvider),
+    signer: ref.watch(walletAuthSignerProvider),
   );
 });
 
@@ -67,45 +60,61 @@ class SignerConfig {
 
 /// Client for the always-on copy engine backend (dream-server).
 ///
-/// Reuses the exact wallet-signature auth scheme as [AiProxyService]:
-/// the message `dream-ai:<address>:<timestamp>` is signed with the active
-/// wallet and sent as `X-Wallet-*` headers, matching the server's
-/// `wallet-auth` middleware.
+/// Reads (GET) use the legacy wallet signature. Every other `/v1/copy/*`
+/// call moves money or changes what the server may do with it, so it is
+/// signed with bound auth v1: a fresh signature over the method and path,
+/// per request (see core/services/wallet/wallet_auth.dart).
 class CopyEngineService {
   final LoggerService _logger;
-  final PrivyWalletManager _privyWallet;
-  final MwaWalletService _mwaService;
-  final PhoenixAuthService _phoenixAuthService;
-  late final Dio _dio;
+  final WalletAuthSigner _signer;
+  final Dio _dio;
 
   CopyEngineService({
     required LoggerService logger,
-    required PrivyWalletManager privyWallet,
-    required MwaWalletService mwaService,
-    required PhoenixAuthService phoenixAuthService,
+    required WalletAuthSigner signer,
+    Dio? dio,
   }) : _logger = logger,
-       _privyWallet = privyWallet,
-       _mwaService = mwaService,
-       _phoenixAuthService = phoenixAuthService {
-    _dio = Dio(
-      BaseOptions(
-        baseUrl: AppConstants.dreamServerUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 30),
-        headers: {'Content-Type': 'application/json'},
-      ),
-    );
-  }
+       _signer = signer,
+       _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               baseUrl: AppConstants.dreamServerUrl,
+               connectTimeout: const Duration(seconds: 15),
+               receiveTimeout: const Duration(seconds: 30),
+               headers: {'Content-Type': 'application/json'},
+             ),
+           );
+
+  Future<Response<dynamic>> _get(String walletAddress, String path) =>
+      sendWithWalletAuth<dynamic>(
+        _dio,
+        _signer,
+        walletAddress: walletAddress,
+        method: 'GET',
+        path: path,
+        bound: false,
+      );
+
+  Future<Response<dynamic>> _post(
+    String walletAddress,
+    String path, {
+    Object? data,
+  }) => sendWithWalletAuth<dynamic>(
+    _dio,
+    _signer,
+    walletAddress: walletAddress,
+    method: 'POST',
+    path: path,
+    bound: true,
+    data: data,
+  );
 
   /// Lists the server-side subscriptions for [walletAddress].
   Future<List<CopySubscriptionRecord>> fetchSubscriptions(
     String walletAddress,
   ) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    final resp = await _dio.get(
-      '/v1/copy/subscriptions',
-      options: Options(headers: headers),
-    );
+    final resp = await _get(walletAddress, '/v1/copy/subscriptions');
     final list = (resp.data?['subscriptions'] as List?) ?? const [];
     return list
         .whereType<Map<String, dynamic>>()
@@ -116,11 +125,7 @@ class CopyEngineService {
   /// Fetches the signer the client must attach on-device before enabling
   /// always-on mirroring.
   Future<SignerConfig> fetchSignerConfig(String walletAddress) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    final resp = await _dio.get(
-      '/v1/copy/signer-config',
-      options: Options(headers: headers),
-    );
+    final resp = await _get(walletAddress, '/v1/copy/signer-config');
     final data = resp.data;
     if (data is Map<String, dynamic>) return SignerConfig.fromJson(data);
     return const SignerConfig(signerId: '', policyIds: []);
@@ -129,11 +134,7 @@ class CopyEngineService {
   /// Fetches the follower's GLOBAL copy-points balance (Postgres source of
   /// truth). Opens consume one point across all leaders; closes are free.
   Future<int> fetchPoints(String walletAddress) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    final resp = await _dio.get(
-      '/v1/copy/points',
-      options: Options(headers: headers),
-    );
+    final resp = await _get(walletAddress, '/v1/copy/points');
     return (resp.data?['points'] as num?)?.toInt() ?? 0;
   }
 
@@ -145,10 +146,9 @@ class CopyEngineService {
     required String walletAddress,
     required String txSignature,
   }) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    final resp = await _dio.post(
+    final resp = await _post(
+      walletAddress,
       '/v1/copy/points/credit',
-      options: Options(headers: headers),
       data: {'txSignature': txSignature},
     );
     _logger.info('Credited copy points from $txSignature', tag: '[CopyEngine]');
@@ -163,10 +163,9 @@ class CopyEngineService {
     required String walletAddress,
     required String privyWalletId,
   }) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    final resp = await _dio.post(
+    final resp = await _post(
+      walletAddress,
       '/v1/copy/register-signer',
-      options: Options(headers: headers),
       data: {'privyWalletId': privyWalletId},
     );
     _logger.info('Registered server signer', tag: '[CopyEngine]');
@@ -180,10 +179,9 @@ class CopyEngineService {
     required CopySettings settings,
     String? privyWalletId,
   }) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    await _dio.post(
+    await _post(
+      walletAddress,
       '/v1/copy/enable',
-      options: Options(headers: headers),
       data: {
         'leaderWallet': leaderWallet,
         'privyWalletId': ?privyWalletId,
@@ -198,52 +196,11 @@ class CopyEngineService {
     required String walletAddress,
     required String leaderWallet,
   }) async {
-    final headers = await _buildAuthHeaders(walletAddress);
-    await _dio.post(
+    await _post(
+      walletAddress,
       '/v1/copy/disable',
-      options: Options(headers: headers),
       data: {'leaderWallet': leaderWallet},
     );
     _logger.info('Disabled server copy of $leaderWallet', tag: '[CopyEngine]');
-  }
-
-  /// The wallet-auth headers for any dream-server route behind `walletAuth`
-  /// (the agents API uses them too).
-  Future<Map<String, String>> authHeaders(String walletAddress) =>
-      _buildAuthHeaders(walletAddress);
-
-  // ── Internal helpers ───────────────────────────────────────────────────────
-
-  Future<Map<String, String>> _buildAuthHeaders(String walletAddress) async {
-    final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-    final message = 'dream-ai:$walletAddress:$timestamp';
-
-    String signature;
-    try {
-      final isMwa =
-          _phoenixAuthService.persistedWalletType == 'mwa' &&
-          _mwaService.connectedPublicKey == walletAddress;
-
-      if (isMwa) {
-        final msgBytes = Uint8List.fromList(utf8.encode(message));
-        final result = await _mwaService.signMessage(base64Encode(msgBytes));
-        signature = result.success && result.signature != null
-            ? base64Encode(result.signature!)
-            : '';
-      } else {
-        final wallet = await _privyWallet.getOrCreateWallet();
-        if (wallet == null) throw Exception('No wallet available');
-        signature = await _privyWallet.signMessage(wallet, message) ?? '';
-      }
-    } catch (e) {
-      _logger.error('Failed to sign copy-engine auth: $e', tag: '[CopyEngine]');
-      signature = '';
-    }
-
-    return {
-      'X-Wallet-Address': walletAddress,
-      'X-Wallet-Signature': signature,
-      'X-Timestamp': timestamp,
-    };
   }
 }

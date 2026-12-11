@@ -63,18 +63,36 @@ Future<void> openCopySheet(
     onConfirm: (settings) async {
       switch (mode) {
         case CopySheetMode.start:
-          await notifier.followLeader(leader, settings);
-          final error = ref.read(copyTradingProvider).error;
-          if (error == null) {
+          // A leader known only from an alert is checked with Phoenix first.
+          var target = leader;
+          if (!target.isRegistered) {
+            final verified = await notifier.findLeader(leader.address);
+            if (verified == null) {
+              final error = ref.read(copyTradingProvider).error;
+              if (error != null) snack(error);
+              return;
+            }
+            target = verified;
+          }
+          final ok = await notifier.followLeader(target, settings);
+          if (ok) {
             snack('Now copying ${leader.displayLabel}', success: true);
+          } else {
+            final error = ref.read(copyTradingProvider).error;
+            if (error != null) snack(error);
           }
         case CopySheetMode.update:
           await notifier.updateSettings(leader.address, settings);
           snack('Settings saved');
         case CopySheetMode.resume:
           await notifier.updateSettings(leader.address, settings);
-          await notifier.pauseLeader(leader.address, paused: false);
-          snack('Copying ${leader.displayLabel} again', success: true);
+          final ok = await notifier.pauseLeader(leader.address, paused: false);
+          if (ok) {
+            snack('Copying ${leader.displayLabel} again', success: true);
+          } else {
+            final error = ref.read(copyTradingProvider).error;
+            if (error != null) snack(error);
+          }
       }
     },
   );
@@ -117,13 +135,10 @@ Future<void> openCopySheetFromSignal(
     }
   }
 
+  // Push data is not proof of a Phoenix account: an unknown leader is
+  // checked with Phoenix before copying starts (see openCopySheet).
   final leader =
-      known ??
-      LeaderProfile(
-        address: signal.leader,
-        label: signal.label,
-        isRegistered: true,
-      );
+      known ?? LeaderProfile(address: signal.leader, label: signal.label);
 
   return openCopySheet(context, ref, leader: leader, signal: signal);
 }

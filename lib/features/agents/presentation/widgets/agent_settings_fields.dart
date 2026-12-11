@@ -103,6 +103,14 @@ class AgentBudgetField extends StatelessWidget {
                               RegExp(r'[0-9.]'),
                             ),
                             LengthLimitingTextInputFormatter(9),
+                            // The server takes at most $10,000.
+                            TextInputFormatter.withFunction(
+                              (old, next) =>
+                                  (parseAgentBudget(next.text) ?? 0) >
+                                      kAgentMaxBudgetUsd
+                                  ? old
+                                  : next,
+                            ),
                           ],
                           onChanged: (v) => onChanged(parseAgentBudget(v)),
                           cursorColor: c.primary,
@@ -162,7 +170,7 @@ class AgentBudgetField extends StatelessWidget {
                   Expanded(
                     child: Text(
                       error ??
-                          'The most it can put into trades. Minimum \$${kAgentMinBudgetUsd.toStringAsFixed(0)}.',
+                          'The most it can put into trades. \$10 to \$10,000.',
                       style: DreamType.body(
                         11.5.sp,
                         color: error != null ? AppColors.warning : c.muted,

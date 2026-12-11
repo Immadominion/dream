@@ -65,7 +65,7 @@ class _AgentSettingsSheetState extends ConsumerState<AgentSettingsSheet> {
     super.dispose();
   }
 
-  bool get _budgetOk => _budget != null && _budget! >= kAgentMinBudgetUsd;
+  bool get _budgetOk => agentBudgetOk(_budget);
 
   AgentUpdate get _changes {
     final a = widget.agent;
@@ -163,9 +163,7 @@ class _AgentSettingsSheetState extends ConsumerState<AgentSettingsSheet> {
                 AgentBudgetField(
                   controller: _budgetController,
                   focusNode: _budgetFocus,
-                  error: _budget != null && !_budgetOk
-                      ? 'Minimum \$${kAgentMinBudgetUsd.toStringAsFixed(0)}.'
-                      : null,
+                  error: agentBudgetProblem(_budget),
                   onChanged: (v) => setState(() => _budget = v),
                 ),
                 SizedBox(height: 20.h),
@@ -227,8 +225,8 @@ class _AgentSettingsSheetState extends ConsumerState<AgentSettingsSheet> {
 
 /// Asks once before stopping for good. Resolves to true to stop.
 Future<bool> confirmStopAgent(BuildContext context, Agent agent) async {
-  final open = agent.positions.isNotEmpty
-      ? agent.positions.length
+  final open = agent.shownPositions.isNotEmpty
+      ? agent.shownPositions.length
       : agent.stats.openPositions;
   final result = await showModalBottomSheet<bool>(
     context: context,

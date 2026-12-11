@@ -57,6 +57,9 @@ class SampleAgentsSource implements AgentsSource {
     if (request.budgetUsd < kAgentMinBudgetUsd) {
       throw AgentsApiException.of(AgentErrorCode.budgetTooSmall, status: 400);
     }
+    if (request.budgetUsd > kAgentMaxBudgetUsd) {
+      throw AgentsApiException.of(AgentErrorCode.budgetTooLarge, status: 400);
+    }
     if (_agents.where((a) => a.isActive).length >= kMaxActiveAgents) {
       throw AgentsApiException.of(AgentErrorCode.tooManyAgents, status: 409);
     }
@@ -98,6 +101,9 @@ class SampleAgentsSource implements AgentsSource {
     await _wait();
     if (update.budgetUsd != null && update.budgetUsd! < kAgentMinBudgetUsd) {
       throw AgentsApiException.of(AgentErrorCode.budgetTooSmall, status: 400);
+    }
+    if (update.budgetUsd != null && update.budgetUsd! > kAgentMaxBudgetUsd) {
+      throw AgentsApiException.of(AgentErrorCode.budgetTooLarge, status: 400);
     }
     return _replace(
       agentId,

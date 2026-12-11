@@ -15,6 +15,8 @@ import 'package:solana/solana.dart' as solana;
 
 import '../../constants/app_constants.dart';
 import '../logger_service.dart';
+import '../solana/destination_check.dart';
+import '../solana/solana_rpc.dart';
 import '../solana/solana_transaction_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
@@ -46,7 +48,7 @@ class PhoenixCollateralService {
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
   final SolanaTransactionService _solanaTransactionService;
-  late final solana.SolanaClient _solana;
+  final solana.RpcClient _rpc;
   late final Dio _dio;
 
   PhoenixCollateralService({
@@ -54,16 +56,12 @@ class PhoenixCollateralService {
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
     required SolanaTransactionService solanaTransactionService,
+    solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
-       _solanaTransactionService = solanaTransactionService {
-    _solana = solana.SolanaClient(
-      rpcUrl: Uri.parse(AppConstants.heliusRpcUrl),
-      websocketUrl: Uri.parse(
-        AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
-      ),
-    );
+       _solanaTransactionService = solanaTransactionService,
+       _rpc = rpc ?? createSolanaRpcClient() {
     _dio = Dio(
       BaseOptions(
         baseUrl: AppConstants.phoenixApiBaseUrl,
@@ -159,7 +157,7 @@ class PhoenixCollateralService {
         tag: 'PhoenixCollateral',
       );
 
-      final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+      final blockhashResp = await _rpc.getLatestBlockhash(
         commitment: solana.Commitment.confirmed,
       );
       final message = solana.Message(instructions: instructions);
@@ -175,7 +173,7 @@ class PhoenixCollateralService {
       builder.add(signatureBytes);
       builder.add(messageBytes);
 
-      final signature = await _solana.rpcClient.sendTransaction(
+      final signature = await _rpc.sendTransaction(
         base64Encode(builder.toBytes()),
         preflightCommitment: solana.Commitment.confirmed,
       );
@@ -297,13 +295,12 @@ class PhoenixCollateralService {
       if (amountUsdc <= 0) {
         return PhoenixWithdrawResult.failure('Enter an amount above 0');
       }
-      solana.Ed25519HDPublicKey? destinationPk;
       final to = toAddress?.trim() ?? '';
       if (to.isNotEmpty && to != authority) {
         try {
-          destinationPk = _pk(to);
+          _pk(to);
         } catch (_) {
-          return PhoenixWithdrawResult.failure('That address is not valid');
+          return PhoenixWithdrawResult.failure(DestinationMessages.invalid);
         }
       }
 
@@ -353,6 +350,46 @@ class PhoenixCollateralService {
         seeds: [programId.bytes, utf8.encode('vault')],
       );
 
+      // Where the USDC lands when it goes on to an address: a wallet's USDC
+      // account (made if missing), or a USDC token account as it is. Any
+      // other kind of address is refused before anything is built.
+      String? sentTo;
+      solana.Ed25519HDPublicKey? destinationOwner;
+      solana.Ed25519HDPublicKey? destinationAccount;
+      if (to.isNotEmpty && to != authority && to != usdcAta.toBase58()) {
+        final DestinationCheck check;
+        try {
+          check = await checkUsdcDestination(
+            _rpc,
+            to,
+            usdcMint: exchange.usdcMint,
+          );
+        } catch (e) {
+          _logger.warning(
+            'Destination lookup failed: $e',
+            tag: 'PhoenixCollateral',
+          );
+          return PhoenixWithdrawResult.failure(
+            'Could not check that address. Try again',
+          );
+        }
+        switch (check.kind) {
+          case DestinationKind.refused:
+            return PhoenixWithdrawResult.failure(
+              check.reason ?? DestinationMessages.program,
+            );
+          case DestinationKind.wallet:
+            destinationOwner = _pk(check.address);
+            destinationAccount = await solana.findAssociatedTokenAddress(
+              owner: destinationOwner,
+              mint: usdcMint,
+            );
+          case DestinationKind.usdcTokenAccount:
+            destinationAccount = _pk(check.address);
+        }
+        sentTo = check.address;
+      }
+
       Instruction sweep(PhoenixIdleAccount acct) =>
           _transferChildToParentInstruction(
             exchange: exchange,
@@ -387,13 +424,6 @@ class PhoenixCollateralService {
       final usdcBefore = await _tokenBalanceBase(usdcAta);
       final feeBase = (withdrawFeeUsdc * 1000000).round();
       final requestedBase = (amountUsdc * 1000000).floor();
-
-      final destinationAta = destinationPk == null
-          ? null
-          : await solana.findAssociatedTokenAddress(
-              owner: destinationPk,
-              mint: usdcMint,
-            );
 
       List<Instruction> build(int withdrawBase, {int sendBase = 0}) => [
         ...sweepNow.map(sweep),
@@ -433,21 +463,20 @@ class PhoenixCollateralService {
           phoenixAccount: phoenixAta,
           emberVault: emberVault,
         ),
-        if (destinationPk != null &&
-            destinationAta != null &&
-            sendBase > 0) ...[
-          _createAssociatedTokenAccountIdempotent(
-            funder: authorityPk,
-            address: destinationAta,
-            owner: destinationPk,
-            mint: usdcMint,
-          ),
+        if (destinationAccount != null && sendBase > 0) ...[
+          if (destinationOwner != null)
+            _createAssociatedTokenAccountIdempotent(
+              funder: authorityPk,
+              address: destinationAccount,
+              owner: destinationOwner,
+              mint: usdcMint,
+            ),
           solana.TokenInstruction.transferChecked(
             amount: sendBase,
             decimals: usdcDecimals,
             source: usdcAta,
             mint: usdcMint,
-            destination: destinationAta,
+            destination: destinationAccount,
             owner: authorityPk,
           ),
         ],
@@ -487,7 +516,7 @@ class PhoenixCollateralService {
       }
 
       var instructions = build(withdrawBase);
-      if (destinationPk != null) {
+      if (destinationAccount != null) {
         instructions = build(withdrawBase, sendBase: receivedBase);
         final sim = await _simulate(instructions, authorityPk);
         if (sim.err != null) {
@@ -499,7 +528,7 @@ class PhoenixCollateralService {
         return PhoenixWithdrawResult.preview(
           withdrawnUsdc: withdrawBase / 1e6,
           receivedUsdc: receivedBase / 1e6,
-          sentTo: destinationPk?.toBase58(),
+          sentTo: sentTo,
         );
       }
 
@@ -517,7 +546,7 @@ class PhoenixCollateralService {
         signature: signature,
         withdrawnUsdc: withdrawBase / 1e6,
         receivedUsdc: receivedBase / 1e6,
-        sentTo: destinationPk?.toBase58(),
+        sentTo: sentTo,
       );
     } catch (error, stackTrace) {
       _logger.error(
@@ -535,7 +564,7 @@ class PhoenixCollateralService {
     solana.Ed25519HDPublicKey feePayer,
     String authority,
   ) async {
-    final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+    final blockhashResp = await _rpc.getLatestBlockhash(
       commitment: solana.Commitment.confirmed,
     );
     final compiled = solana.Message(instructions: instructions).compile(
@@ -548,7 +577,7 @@ class PhoenixCollateralService {
       ..add(_compactU16(1))
       ..add(signatureBytes)
       ..add(messageBytes);
-    final signature = await _solana.rpcClient.sendTransaction(
+    final signature = await _rpc.sendTransaction(
       base64Encode(builder.toBytes()),
       preflightCommitment: solana.Commitment.confirmed,
     );
@@ -561,7 +590,7 @@ class PhoenixCollateralService {
     solana.Ed25519HDPublicKey feePayer, {
     List<String> watch = const [],
   }) async {
-    final blockhashResp = await _solana.rpcClient.getLatestBlockhash(
+    final blockhashResp = await _rpc.getLatestBlockhash(
       commitment: solana.Commitment.confirmed,
     );
     final compiled = solana.Message(instructions: instructions).compile(
@@ -572,7 +601,7 @@ class PhoenixCollateralService {
       ..add(_compactU16(1))
       ..add(Uint8List(64))
       ..add(compiled.toByteArray().toList());
-    final result = await _solana.rpcClient.simulateTransaction(
+    final result = await _rpc.simulateTransaction(
       base64Encode(builder.toBytes()),
       sigVerify: false,
       replaceRecentBlockhash: true,
@@ -604,7 +633,7 @@ class PhoenixCollateralService {
 
   Future<int> _tokenBalanceBase(solana.Ed25519HDPublicKey account) async {
     try {
-      final balance = await _solana.rpcClient.getTokenAccountBalance(
+      final balance = await _rpc.getTokenAccountBalance(
         account.toBase58(),
         commitment: solana.Commitment.confirmed,
       );
@@ -997,28 +1026,12 @@ class PhoenixCollateralService {
     return [(value & 0x7f) | 0x80, ((value >> 7) & 0x7f) | 0x80, value >> 14];
   }
 
-  Future<void> _waitForConfirmation(
-    String txSignature, {
-    int maxAttempts = 30,
-  }) async {
-    for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      final statuses = await _solana.rpcClient.getSignatureStatuses([
-        txSignature,
-      ]);
-      final status = statuses.value.isNotEmpty ? statuses.value.first : null;
-
-      if (status?.err != null) {
-        throw Exception('Transaction failed on-chain: ${status!.err}');
-      }
-
-      if (status?.confirmationStatus != null) {
-        return;
-      }
-
-      await Future<void>.delayed(const Duration(seconds: 1));
+  Future<void> _waitForConfirmation(String txSignature) async {
+    try {
+      await waitForSignature(_rpc, txSignature);
+    } on TransactionNotConfirmedException {
+      throw Exception('Transaction not confirmed within 30 seconds');
     }
-
-    throw Exception('Transaction not confirmed within 30 seconds');
   }
 
   String _requiredString(Map<String, dynamic> json, String key) {

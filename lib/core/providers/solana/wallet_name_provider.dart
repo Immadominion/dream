@@ -2,11 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/solana/wallet_name_service.dart';
 
-/// Resolves a Solana wallet address to its primary human-readable domain name.
-///
-/// Covers all major Solana TLDs (.skr, .sol, .abc, .bonk, .backpack, …) via
-/// the Helius Names API. The result is cached per address for the lifetime of
-/// the [ProviderScope].
+/// Resolves a Solana wallet address to its main AllDomains name (.skr, .sol,
+/// .abc, .bonk, ...), read on-chain through the RPC proxy. The result is
+/// cached per address for the lifetime of the [ProviderScope].
 ///
 /// **Usage:**
 /// ```dart

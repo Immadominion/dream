@@ -10,6 +10,7 @@ import '../../constants/app_constants.dart';
 import '../../models/phoenix/phoenix_models.dart';
 import '../logger_service.dart';
 import '../phoenix/phoenix_auth_service.dart';
+import '../solana/solana_rpc.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
 import 'phoenix_rate_limit_retry.dart';
@@ -60,14 +61,14 @@ class OrderResult {
 ///   1. Call Phoenix API to build instruction bytes (no blockchain state needed)
 ///   2. Assemble a Solana legacy transaction from those instructions
 ///   3. Sign with Privy embedded wallet or MWA
-///   4. Broadcast via Solana RPC (Helius)
+///   4. Broadcast via Solana RPC (dream-server proxy)
 class PhoenixOrderService {
   final LoggerService _logger;
   final PhoenixAuthService _authService;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
   late final Dio _dio;
-  late final solana.SolanaClient _solana;
+  final solana.RpcClient _rpc = createSolanaRpcClient();
 
   PhoenixOrderService({
     required LoggerService logger,
@@ -108,12 +109,6 @@ class PhoenixOrderService {
       ),
     );
 
-    _solana = solana.SolanaClient(
-      rpcUrl: Uri.parse(AppConstants.heliusRpcUrl),
-      websocketUrl: Uri.parse(
-        AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
-      ),
-    );
     PhoenixRateLimitRetry.attach(_dio);
   }
 
@@ -527,7 +522,7 @@ class PhoenixOrderService {
     String feePayer,
   ) async {
     // 1. Get recent blockhash
-    final bh = await _solana.rpcClient.getLatestBlockhash(
+    final bh = await _rpc.getLatestBlockhash(
       commitment: solana.Commitment.confirmed,
     );
     final recentBlockhash = bh.value.blockhash;
@@ -552,7 +547,7 @@ class PhoenixOrderService {
 
     // 5. Broadcast
     final txBase64 = base64Encode(signedTx);
-    final txSig = await _solana.rpcClient.sendTransaction(
+    final txSig = await _rpc.sendTransaction(
       txBase64,
       preflightCommitment: solana.Commitment.confirmed,
     );

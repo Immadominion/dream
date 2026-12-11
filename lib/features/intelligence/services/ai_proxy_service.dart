@@ -1,59 +1,49 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/logger_service.dart';
-import '../../../core/services/phoenix/phoenix_auth_service.dart';
-import '../../../core/services/wallet/privy_wallet_manager.dart';
-import '../../../core/services/wallet/mwa_wallet_service.dart';
+import '../../../core/services/wallet/wallet_auth.dart';
 
 final aiProxyServiceProvider = Provider<AiProxyService>((ref) {
-  final logger = ref.watch(loggerServiceProvider);
-  final privyWallet = ref.watch(privyWalletManagerProvider);
-  final mwaService = ref.watch(mwaWalletServiceProvider);
-  final phoenixAuth = ref.watch(phoenixAuthServiceProvider);
   return AiProxyService(
-    logger: logger,
-    privyWallet: privyWallet,
-    mwaService: mwaService,
-    phoenixAuthService: phoenixAuth,
+    logger: ref.watch(loggerServiceProvider),
+    signer: ref.watch(walletAuthSignerProvider),
   );
 });
 
-/// Calls the Dream AI Cloudflare Worker for credit management.
+/// dream-server calls for credits and the broadcaster marketplace.
 ///
 /// Security model:
 ///   - Flutter proves identity by signing a short-lived message with the wallet
-///   - Worker validates the ed25519 signature before issuing or verifying credits
+///   - The server validates the ed25519 signature before acting
+///   - The payout request moves money, so it uses bound auth v1 (a fresh
+///     signature over the method and path)
 ///   - No sensitive API keys ever touch the device
 class AiProxyService {
   final LoggerService _logger;
-  final PrivyWalletManager _privyWallet;
-  final MwaWalletService _mwaService;
-  final PhoenixAuthService _phoenixAuthService;
-  late final Dio _dio;
+  final WalletAuthSigner _signer;
+  final Dio _dio;
 
   AiProxyService({
     required LoggerService logger,
-    required PrivyWalletManager privyWallet,
-    required MwaWalletService mwaService,
-    required PhoenixAuthService phoenixAuthService,
+    required WalletAuthSigner signer,
+    Dio? dio,
   }) : _logger = logger,
-       _privyWallet = privyWallet,
-       _mwaService = mwaService,
-       _phoenixAuthService = phoenixAuthService {
-    _dio = Dio(
-      BaseOptions(
-        baseUrl: AppConstants.dreamServerUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 30),
-        headers: {'Content-Type': 'application/json'},
-      ),
-    );
-  }
+       _signer = signer,
+       _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               baseUrl: AppConstants.dreamServerUrl,
+               connectTimeout: const Duration(seconds: 15),
+               receiveTimeout: const Duration(seconds: 30),
+               headers: {'Content-Type': 'application/json'},
+             ),
+           );
+
+  Future<Map<String, String>> _buildAuthHeaders(String walletAddress) =>
+      _signer.legacyHeaders(walletAddress);
 
   // ── Credit management ────────────────────────────────────────────────────
 
@@ -175,12 +165,17 @@ class AiProxyService {
   /// requested amount, or throws with a [PayoutException] when below minimum.
   Future<double> requestPayout(String walletAddress) async {
     try {
-      final authHeaders = await _buildAuthHeaders(walletAddress);
-      final resp = await _dio.post(
-        '/v1/broadcasters/payout',
-        options: Options(headers: authHeaders),
+      final resp = await sendWithWalletAuth<dynamic>(
+        _dio,
+        _signer,
+        walletAddress: walletAddress,
+        method: 'POST',
+        path: '/v1/broadcasters/payout',
+        bound: true,
       );
       return (resp.data?['amountUsd'] as num?)?.toDouble() ?? 0;
+    } on WalletSignatureException {
+      throw Exception('Payout needs your wallet signature. Try again.');
     } on DioException catch (e) {
       if (e.response?.statusCode == 400) {
         final min =
@@ -228,39 +223,6 @@ class AiProxyService {
   }
 
   // ── Internal helpers ─────────────────────────────────────────────────────
-
-  Future<Map<String, String>> _buildAuthHeaders(String walletAddress) async {
-    final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-    final message = 'dream-ai:$walletAddress:$timestamp';
-
-    String signature;
-    try {
-      final isMwa =
-          _phoenixAuthService.persistedWalletType == 'mwa' &&
-          _mwaService.connectedPublicKey == walletAddress;
-
-      if (isMwa) {
-        final msgBytes = Uint8List.fromList(utf8.encode(message));
-        final result = await _mwaService.signMessage(base64Encode(msgBytes));
-        signature = result.success && result.signature != null
-            ? base64Encode(result.signature!)
-            : '';
-      } else {
-        final wallet = await _privyWallet.getOrCreateWallet();
-        if (wallet == null) throw Exception('No wallet available');
-        signature = await _privyWallet.signMessage(wallet, message) ?? '';
-      }
-    } catch (e) {
-      _logger.error('Failed to sign auth message: $e', tag: '[Credits]');
-      signature = '';
-    }
-
-    return {
-      'X-Wallet-Address': walletAddress,
-      'X-Wallet-Signature': signature,
-      'X-Timestamp': timestamp,
-    };
-  }
 
   bool _isTransientWorkerError(DioException e) {
     return e.type == DioExceptionType.connectionError ||

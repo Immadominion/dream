@@ -78,16 +78,22 @@ class _BroadcastersPageState extends ConsumerState<BroadcastersPage> {
     CopySettingsSheet.show(
       context,
       leader: leader,
-      onConfirm: (settings) {
-        ref.read(copyTradingProvider.notifier).followLeader(leader, settings);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Now copying ${leader.displayLabel}'),
-              backgroundColor: context.dreamColors.surfaceVariant,
-            ),
-          );
-        }
+      onConfirm: (settings) async {
+        final ok = await ref
+            .read(copyTradingProvider.notifier)
+            .followLeader(leader, settings);
+        if (!mounted) return;
+        // Say "Now copying" only once the server is copying.
+        final message = ok
+            ? 'Now copying ${leader.displayLabel}'
+            : ref.read(copyTradingProvider).error;
+        if (message == null) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: context.dreamColors.surfaceVariant,
+          ),
+        );
       },
     );
   }

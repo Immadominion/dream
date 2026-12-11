@@ -324,12 +324,14 @@ class _WithdrawPhoenixSheetState extends ConsumerState<WithdrawPhoenixSheet> {
         if (preview != null) ...[
           SizedBox(height: 14.h),
           _BalanceRow(
-            label: preview.sentTo == null
-                ? 'You receive'
-                : 'Arrives at ${_shortAddress(preview.sentTo!)}',
+            label: preview.sentTo == null ? 'You receive' : 'They receive',
             value: formatUsdc(preview.receivedUsdc),
             strong: true,
           ),
+          if (preview.sentTo != null) ...[
+            SizedBox(height: 8.h),
+            _FullAddress(address: preview.sentTo!),
+          ],
         ],
         if (_error != null) ...[
           SizedBox(height: 10.h),
@@ -492,6 +494,46 @@ class _BalanceRow extends StatelessWidget {
               color: colors.onSurface,
               fontSize: strong ? 15.sp : 13.sp,
               fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The whole destination, so it can be checked character by character
+/// before anything is sent.
+class _FullAddress extends StatelessWidget {
+  final String address;
+
+  const _FullAddress({required this.address});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.dreamColors;
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
+      decoration: BoxDecoration(
+        color: colors.surfaceVariant,
+        borderRadius: BorderRadius.circular(10.r),
+        border: Border.all(color: colors.stroke),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Sending to',
+            style: TextStyle(color: colors.muted, fontSize: 12.sp),
+          ),
+          SizedBox(height: 4.h),
+          SelectableText(
+            address,
+            style: TextStyle(
+              color: colors.onSurface,
+              fontSize: 13.sp,
+              fontFamily: 'monospace',
+              height: 1.35,
             ),
           ),
         ],

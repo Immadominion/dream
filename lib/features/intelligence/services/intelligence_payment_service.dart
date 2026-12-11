@@ -9,6 +9,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/auth/client_auth_provider.dart';
 import '../../../core/services/logger_service.dart';
 import '../../../core/services/phoenix/phoenix_auth_service.dart';
+import '../../../core/services/solana/solana_rpc.dart';
 import '../../../core/services/wallet/privy_wallet_manager.dart';
 import '../../../core/services/wallet/mwa_wallet_service.dart';
 import '../models/intelligence_models.dart';
@@ -32,19 +33,19 @@ final intelligencePaymentServiceProvider = Provider<IntelligencePaymentService>(
 
 /// Handles on-chain SOL micropayments to the Dream treasury wallet.
 ///
-/// The x402-inspired payment model:
-///   1. User selects a credit tier (e.g. 50 credits for 0.02 SOL).
+/// The payment model:
+///   1. User picks a credit pack and confirms the SOL amount and recipient.
 ///   2. This service builds a SOL transfer tx and signs it via Privy or MWA.
-///   3. The tx is broadcast to Solana.
-///   4. The confirmed tx signature is passed to [AiProxyService.topUpCredits()]
-///      so the Cloudflare Worker can verify on-chain and add credits to the KV.
+///   3. The tx is broadcast through the RPC proxy and polled to confirmation.
+///   4. The tx signature is passed to dream-server (`/v1/copy/points/credit`),
+///      which verifies it on-chain and adds the credits.
 class IntelligencePaymentService {
   final LoggerService _logger;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
   final PhoenixAuthService _phoenixAuthService;
   final String _walletAddress;
-  late final solana.SolanaClient _solana;
+  final solana.RpcClient _rpc;
 
   IntelligencePaymentService({
     required LoggerService logger,
@@ -52,77 +53,71 @@ class IntelligencePaymentService {
     required MwaWalletService mwaService,
     required PhoenixAuthService phoenixAuthService,
     required String walletAddress,
+    solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
        _phoenixAuthService = phoenixAuthService,
-       _walletAddress = walletAddress {
-    _solana = solana.SolanaClient(
-      rpcUrl: Uri.parse(AppConstants.heliusRpcUrl),
-      websocketUrl: Uri.parse(
-        AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
-      ),
-    );
-  }
+       _walletAddress = walletAddress,
+       _rpc = rpc ?? createSolanaRpcClient();
 
-  /// Build, sign, and broadcast a SOL transfer for the given credit tier.
-  /// Returns the confirmed transaction signature on success.
-  Future<String> purchaseCredits(CreditTier tier) async {
+  /// Where credit payments go. Empty when the build has no treasury set.
+  String get treasuryAddress => AppConstants.dreamTreasuryAddress;
+
+  static int lamportsFor(CreditTier tier) =>
+      (tier.solPrice * solana.lamportsPerSol).round();
+
+  /// Builds, signs and broadcasts the SOL transfer for [tier]. Returns the
+  /// signature as soon as it is sent: from here on SOL may have moved, so
+  /// the caller keeps it until the credits are added. Throws before
+  /// anything is sent if the wallet or treasury is missing or signing fails.
+  Future<String> sendPayment(CreditTier tier) async {
     if (_walletAddress.isEmpty) {
       throw Exception('No wallet connected');
     }
-    if (AppConstants.dreamTreasuryAddress.isEmpty) {
-      throw Exception('Dream treasury address not configured');
+    final treasury = treasuryAddress;
+    if (treasury.isEmpty) {
+      throw Exception('Payments are unavailable right now');
     }
 
-    const lamportsPerSol = 1000000000;
-    final lamports = (tier.solPrice * lamportsPerSol).round();
-
+    final lamports = lamportsFor(tier);
     _logger.info(
-      'Purchasing ${tier.credits} credits: ${tier.solPrice} SOL → treasury',
+      'Purchasing ${tier.credits} credits: ${tier.solPrice} SOL to treasury',
       tag: '[Payment]',
     );
 
-    try {
-      // Build SOL transfer message bytes
-      final bh = await _solana.rpcClient.getLatestBlockhash(
-        commitment: solana.Commitment.confirmed,
-      );
-      final blockhash = bh.value.blockhash;
+    final bh = await _rpc.getLatestBlockhash(
+      commitment: solana.Commitment.confirmed,
+    );
+    final messageBytes = _buildTransferMessage(
+      from: _walletAddress,
+      to: treasury,
+      lamports: lamports,
+      recentBlockhash: bh.value.blockhash,
+    );
 
-      final messageBytes = _buildTransferMessage(
-        from: _walletAddress,
-        to: AppConstants.dreamTreasuryAddress,
-        lamports: lamports,
-        recentBlockhash: blockhash,
-      );
+    final signatureBytes = await _sign(messageBytes);
 
-      // Sign
-      final signatureBytes = await _sign(messageBytes);
+    // Assemble: compact-u16(1) + sig(64) + message
+    final builder = BytesBuilder()
+      ..add(_compactU16(1))
+      ..add(signatureBytes)
+      ..add(messageBytes);
 
-      // Assemble: compact-u16(1) + sig(64) + message
-      final builder = BytesBuilder();
-      builder.add(_compactU16(1));
-      builder.add(signatureBytes);
-      builder.add(messageBytes);
-      final signedTx = builder.toBytes();
-
-      // Broadcast
-      final txSig = await _solana.rpcClient.sendTransaction(
-        base64Encode(signedTx),
-        preflightCommitment: solana.Commitment.confirmed,
-      );
-
-      _logger.info('Payment tx sent: $txSig', tag: '[Payment]');
-
-      // Wait for confirmation
-      await _waitForConfirmation(txSig);
-      return txSig;
-    } catch (e) {
-      _logger.error('Payment failed: $e', tag: '[Payment]');
-      rethrow;
-    }
+    final txSig = await _rpc.sendTransaction(
+      base64Encode(builder.toBytes()),
+      preflightCommitment: solana.Commitment.confirmed,
+    );
+    _logger.info('Payment tx sent: $txSig', tag: '[Payment]');
+    return txSig;
   }
+
+  /// Waits for [txSignature] over HTTP polling. Throws
+  /// [TransactionFailedException] if it failed on-chain (no SOL moved
+  /// beyond the fee) and [TransactionNotConfirmedException] if it has no
+  /// status yet (it may still land).
+  Future<void> confirmPayment(String txSignature) =>
+      waitForSignature(_rpc, txSignature, waitFirst: true);
 
   Future<List<int>> _sign(List<int> messageBytes) async {
     final isMwa =
@@ -130,7 +125,9 @@ class IntelligencePaymentService {
         _mwaService.connectedPublicKey == _walletAddress;
 
     if (isMwa) {
-      final result = await _mwaService.signMessage(base64Encode(messageBytes));
+      final result = await _mwaService.signTransactionMessage(
+        Uint8List.fromList(messageBytes),
+      );
       if (!result.success || result.signature == null) {
         throw Exception('MWA signing failed: ${result.error}');
       }
@@ -212,24 +209,5 @@ class IntelligencePaymentService {
       ((value >> 7) & 0x7f) | 0x80,
       (value >> 14) & 0xff,
     ];
-  }
-
-  Future<void> _waitForConfirmation(
-    String txSignature, {
-    int maxAttempts = 30,
-  }) async {
-    for (var i = 0; i < maxAttempts; i++) {
-      await Future<void>.delayed(const Duration(seconds: 1));
-      try {
-        final statuses = await _solana.rpcClient.getSignatureStatuses([
-          txSignature,
-        ]);
-        final status = statuses.value.first;
-        if (status?.confirmationStatus != null) return;
-      } catch (_) {
-        // retry
-      }
-    }
-    throw Exception('Transaction not confirmed within 30 seconds');
   }
 }

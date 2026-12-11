@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'root_navigator.dart';
 import '../../shared/widgets/dream_spinner.dart';
 import '../constants/app_constants.dart';
 import '../services/logger_service.dart';
@@ -26,6 +27,7 @@ import '../../shared/services/storage_service.dart';
 /// Router provider for the app
 final appRouterProvider = Provider<GoRouter>((ref) {
   return GoRouter(
+    navigatorKey: rootNavigatorKey,
     initialLocation: AppRoutes.splash,
     routes: [
       // Splash Route (decides first screen)

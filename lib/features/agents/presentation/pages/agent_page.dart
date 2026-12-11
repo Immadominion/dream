@@ -381,15 +381,15 @@ class _Body extends StatelessWidget {
         AgentSectionLabel(
           title: 'Open trades',
           trailing: [
-            if (agent.positions.isNotEmpty)
+            if (agent.shownPositions.isNotEmpty)
               DreamChip(
-                text: '${agent.positions.length}',
+                text: '${agent.shownPositions.length}',
                 color: context.dreamColors.muted,
               ),
           ],
         ),
         SizedBox(height: 10.h),
-        if (agent.positions.isEmpty)
+        if (agent.shownPositions.isEmpty)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: 4.w),
             child: Row(
@@ -419,7 +419,7 @@ class _Body extends StatelessWidget {
             ),
           )
         else
-          for (final p in agent.positions) ...[
+          for (final p in agent.shownPositions) ...[
             _PositionCard(position: p),
             SizedBox(height: 10.h),
           ],
@@ -614,13 +614,21 @@ class _PositionCard extends StatelessWidget {
                     : PhosphorIconsFill.arrowDownRight,
               ),
               const Spacer(),
-              Text(
-                scPnl(p.pnlUsd),
-                style: DreamType.number(
-                  17.sp,
-                  color: pnlColor(context, p.pnlUsd),
+              // Not filled yet: no profit or loss to show.
+              if (p.isOpening)
+                DreamChip(
+                  text: 'OPENING',
+                  color: c.muted,
+                  icon: PhosphorIconsFill.hourglass,
+                )
+              else
+                Text(
+                  scPnl(p.pnlUsd),
+                  style: DreamType.number(
+                    17.sp,
+                    color: pnlColor(context, p.pnlUsd),
+                  ),
                 ),
-              ),
             ],
           ),
           SizedBox(height: 10.h),

@@ -304,6 +304,31 @@ class AgentStats {
   );
 }
 
+/// Where an agent's trade is. `opening` is sent but not filled yet;
+/// `failed` never opened. A status the app does not know is kept as
+/// [unknown] rather than failing the whole agent.
+enum AgentPositionStatus {
+  open('open'),
+  opening('opening'),
+  closed('closed'),
+  failed('failed'),
+  unknown('unknown');
+
+  const AgentPositionStatus(this.apiValue);
+
+  final String apiValue;
+
+  /// No status (older servers) means open.
+  static AgentPositionStatus parse(Object? raw) {
+    final s = raw?.toString().trim().toLowerCase();
+    if (s == null || s.isEmpty) return AgentPositionStatus.open;
+    for (final v in values) {
+      if (v.apiValue == s) return v;
+    }
+    return AgentPositionStatus.unknown;
+  }
+}
+
 class AgentPosition {
   final String symbol;
   final String side; // 'long' | 'short'
@@ -316,10 +341,12 @@ class AgentPosition {
   final double? markPrice;
   final double? pnlUsd;
   final DateTime? openedAt;
+  final AgentPositionStatus status;
 
   const AgentPosition({
     required this.symbol,
     required this.side,
+    this.status = AgentPositionStatus.open,
     this.sizeUsd,
     this.collateralUsd,
     this.leverage,
@@ -332,6 +359,14 @@ class AgentPosition {
   });
 
   bool get isLong => side == 'long';
+
+  bool get isOpening => status == AgentPositionStatus.opening;
+
+  /// Shown under open trades: open, opening, or a status the app does not
+  /// know. Failed and closed trades are not open.
+  bool get isShown =>
+      status != AgentPositionStatus.failed &&
+      status != AgentPositionStatus.closed;
 
   static AgentPosition? fromJson(Map<String, dynamic> j) {
     final symbol = _str(j['symbol']);
@@ -349,6 +384,7 @@ class AgentPosition {
       markPrice: _num(j['markPrice']),
       pnlUsd: _num(j['pnlUsd']),
       openedAt: _date(j['openedAt']),
+      status: AgentPositionStatus.parse(j['status']),
     );
   }
 }
@@ -389,6 +425,10 @@ class Agent {
     this.positions = const [],
     this.lastEvent,
   });
+
+  /// The trades to show as open (open or still opening).
+  List<AgentPosition> get shownPositions =>
+      positions.where((p) => p.isShown).toList(growable: false);
 
   bool get isRunning => status == AgentStatus.running;
   bool get isPaused => status == AgentStatus.paused;
@@ -735,6 +775,20 @@ class AgentUpdate {
 
 /// The smallest budget the server accepts.
 const double kAgentMinBudgetUsd = 10;
+
+/// The largest budget the server accepts.
+const double kAgentMaxBudgetUsd = 10000;
+
+/// Why [budgetUsd] cannot be used, or null when it can (or nothing is typed).
+String? agentBudgetProblem(double? budgetUsd) {
+  if (budgetUsd == null) return null;
+  if (budgetUsd < kAgentMinBudgetUsd) return 'Minimum \$10.';
+  if (budgetUsd > kAgentMaxBudgetUsd) return 'Maximum \$10,000.';
+  return null;
+}
+
+bool agentBudgetOk(double? budgetUsd) =>
+    budgetUsd != null && agentBudgetProblem(budgetUsd) == null;
 
 /// The most agents that can be running or paused at once.
 const int kMaxActiveAgents = 5;

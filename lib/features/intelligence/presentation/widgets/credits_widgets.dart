@@ -6,8 +6,10 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../../../../core/theme/dream_colors.dart';
 import '../../../../core/theme/dream_type.dart';
 import '../../../../shared/widgets/dream_kit.dart';
+import '../../../markets/providers/markets_provider.dart';
 import '../../models/intelligence_models.dart';
 import '../../providers/copy_trading_provider.dart';
+import '../../services/intelligence_payment_service.dart';
 
 /// Credits: one balance for every live trade an agent opens (a copy included).
 /// The pill shows it and opens the top-up sheet.
@@ -32,33 +34,115 @@ class CreditsPill extends ConsumerWidget {
   }
 }
 
-/// The top-up sheet: three packs, paid in SOL.
+/// The top-up sheet: three packs, paid in SOL, each confirmed before paying.
 Future<void> showCreditsSheet(BuildContext context, WidgetRef ref) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (sheetContext) => _PurchaseSheet(
-      isBuying: ref.read(copyTradingProvider).isBuying,
-      onTierSelected: (tier) {
-        Navigator.of(sheetContext).pop();
-        ref.read(copyTradingProvider.notifier).purchaseCredits(tier);
-      },
-    ),
+    builder: (_) => const _PurchaseSheet(),
   );
 }
 
 // ── Purchase sheet ───────────────────────────────────────────────────────────
 
-class _PurchaseSheet extends StatelessWidget {
-  final ValueChanged<CreditTier> onTierSelected;
-  final bool isBuying;
+class _PurchaseSheet extends ConsumerStatefulWidget {
+  const _PurchaseSheet();
 
-  const _PurchaseSheet({required this.onTierSelected, required this.isBuying});
+  @override
+  ConsumerState<_PurchaseSheet> createState() => _PurchaseSheetState();
+}
+
+class _PurchaseSheetState extends ConsumerState<_PurchaseSheet> {
+  /// The pack being confirmed; null on the list.
+  CreditTier? _selected;
+
+  /// Set once Pay (or Add credits) was pressed: the sheet then shows how it
+  /// went.
+  bool _sent = false;
+  bool? _ok;
+
+  Future<void> _pay(CreditTier tier) async {
+    setState(() {
+      _sent = true;
+      _ok = null;
+    });
+    final ok = await ref
+        .read(copyTradingProvider.notifier)
+        .purchaseCredits(tier);
+    if (mounted) setState(() => _ok = ok);
+  }
+
+  Future<void> _retry() async {
+    setState(() {
+      _sent = true;
+      _ok = null;
+    });
+    final ok = await ref
+        .read(copyTradingProvider.notifier)
+        .retryPendingCredit();
+    if (mounted) setState(() => _ok = ok);
+  }
+
+  void _back() => setState(() {
+    _selected = null;
+    _sent = false;
+    _ok = null;
+  });
 
   @override
   Widget build(BuildContext context) {
     final dc = context.dreamColors;
+    final state = ref.watch(copyTradingProvider);
+    final selected = _selected;
+
+    final Widget body;
+    if (_sent && (_ok == null || state.isBuying)) {
+      body = const _Paying();
+    } else if (_sent && _ok == true) {
+      body = _Result(
+        title: 'Credits added',
+        text: 'You have ${state.points} credits.',
+        action: DreamButton(
+          label: 'Done',
+          tone: DreamButtonTone.accent,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      );
+    } else if (_sent) {
+      final pending = state.pendingCreditTx != null;
+      body = _Result(
+        title: pending ? 'Paid. Credits not added yet' : 'Not paid',
+        text: pending
+            ? 'Your payment went through. Add the credits now; you will not '
+                  'pay again.'
+            : (state.error ?? 'Payment not sent. No SOL was taken.'),
+        action: pending
+            ? DreamButton(
+                label: 'Add credits',
+                tone: DreamButtonTone.accent,
+                onPressed: _retry,
+              )
+            : DreamButton(label: 'Back', onPressed: _back),
+      );
+    } else if (selected != null) {
+      body = _ConfirmPurchase(
+        tier: selected,
+        solPriceUsd: ref.exists(marketsProvider)
+            ? ref.watch(marketsProvider).priceFor('SOL-PERP')
+            : 0,
+        treasury: ref.read(intelligencePaymentServiceProvider).treasuryAddress,
+        onBack: _back,
+        onPay: () => _pay(selected),
+      );
+    } else {
+      body = _TierList(
+        pending: state.pendingCreditTx != null,
+        onSelect: (tier) => setState(() => _selected = tier),
+        onRetry: _retry,
+      );
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: dc.surface,
@@ -71,11 +155,13 @@ class _PurchaseSheet extends StatelessWidget {
         24.w,
         0,
         24.w,
-        MediaQuery.of(context).viewInsets.bottom + 40.h,
+        MediaQuery.of(context).viewInsets.bottom +
+            MediaQuery.paddingOf(context).bottom +
+            24.h,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Center(
             child: Padding(
@@ -90,31 +176,236 @@ class _PurchaseSheet extends StatelessWidget {
               ),
             ),
           ),
+          body,
+        ],
+      ),
+    );
+  }
+}
+
+class _TierList extends StatelessWidget {
+  final bool pending;
+  final ValueChanged<CreditTier> onSelect;
+  final VoidCallback onRetry;
+
+  const _TierList({
+    required this.pending,
+    required this.onSelect,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dc = context.dreamColors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Credits', style: DreamType.title(22.sp, color: dc.onSurface)),
+        SizedBox(height: 6.h),
+        Text(
+          'Each live trade an agent opens uses 1 credit. Practice is free. '
+          'Credits never expire.',
+          style: DreamType.body(13.sp, color: dc.muted),
+        ),
+        SizedBox(height: 24.h),
+        if (pending) ...[
           Text(
-            'Credits',
-            style: TextStyle(
-              color: dc.onSurface,
-              fontSize: 22.sp,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
-            ),
+            'Your last payment went through but its credits were not added.',
+            style: DreamType.body(13.sp, color: dc.onSurface),
           ),
-          SizedBox(height: 6.h),
+          SizedBox(height: 12.h),
+          DreamButton(
+            label: 'Add credits',
+            tone: DreamButtonTone.accent,
+            onPressed: onRetry,
+          ),
+          SizedBox(height: 24.h),
+        ],
+        ...CreditTier.tiers.asMap().entries.map(
+          (e) => _TierRow(
+            tier: e.value,
+            tierIndex: e.key,
+            isBuying: pending,
+            onSelect: () => onSelect(e.value),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// What is about to be paid and to whom, before the wallet signs.
+class _ConfirmPurchase extends StatelessWidget {
+  final CreditTier tier;
+
+  /// Live SOL price in USD, or 0 when the app has none (then SOL only).
+  final double solPriceUsd;
+  final String treasury;
+  final VoidCallback onBack;
+  final VoidCallback onPay;
+
+  const _ConfirmPurchase({
+    required this.tier,
+    required this.solPriceUsd,
+    required this.treasury,
+    required this.onBack,
+    required this.onPay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dc = context.dreamColors;
+    final s = DreamSurfaces.of(context);
+    final sol = formatSol(tier.solPrice);
+    final usd = solPriceUsd > 0
+        ? '~\$${(tier.solPrice * solPriceUsd).toStringAsFixed(2)}'
+        : null;
+    final canPay = treasury.isNotEmpty;
+
+    Widget label(String text) =>
+        Text(text, style: DreamType.body(12.sp, color: dc.muted));
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Buy ${tier.credits} credits',
+          style: DreamType.title(22.sp, color: dc.onSurface),
+        ),
+        SizedBox(height: 20.h),
+        Container(
+          padding: EdgeInsets.all(16.r),
+          decoration: ShapeDecoration(color: s.card, shape: dreamShape(18.r)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              label('You pay'),
+              SizedBox(height: 4.h),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    '$sol SOL',
+                    style: DreamType.number(24.sp, color: dc.onSurface),
+                  ),
+                  if (usd != null) ...[
+                    SizedBox(width: 8.w),
+                    Text(usd, style: DreamType.body(13.sp, color: dc.muted)),
+                  ],
+                ],
+              ),
+              SizedBox(height: 14.h),
+              label('To'),
+              SizedBox(height: 4.h),
+              if (canPay)
+                SelectableText(
+                  treasury,
+                  style: TextStyle(
+                    color: dc.onSurface,
+                    fontSize: 13.sp,
+                    fontFamily: 'monospace',
+                    height: 1.35,
+                  ),
+                )
+              else
+                Text(
+                  'Payments are unavailable right now.',
+                  style: DreamType.body(13.sp, color: dc.error),
+                ),
+              SizedBox(height: 6.h),
+              Text(
+                'Plus a small network fee.',
+                style: DreamType.body(12.sp, color: dc.muted),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: 22.h),
+        Row(
+          children: [
+            Expanded(
+              child: DreamButton(
+                label: 'Back',
+                size: DreamButtonSize.medium,
+                onPressed: onBack,
+              ),
+            ),
+            SizedBox(width: 10.w),
+            Expanded(
+              child: DreamButton(
+                label: 'Pay $sol SOL',
+                size: DreamButtonSize.medium,
+                tone: canPay ? DreamButtonTone.accent : DreamButtonTone.raised,
+                onPressed: canPay ? onPay : null,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// SOL with no trailing zeros: 0.02, 0.25, 1.
+String formatSol(double sol) {
+  final fixed = sol.toStringAsFixed(4);
+  return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+class _Paying extends StatelessWidget {
+  const _Paying();
+
+  @override
+  Widget build(BuildContext context) {
+    final dc = context.dreamColors;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 24.h),
+      child: Column(
+        children: [
+          SizedBox(
+            width: 28.r,
+            height: 28.r,
+            child: CircularProgressIndicator(strokeWidth: 2, color: dc.primary),
+          ),
+          SizedBox(height: 16.h),
           Text(
-            'Each live trade an agent opens uses 1 credit. Practice is free. Credits never expire.',
-            style: TextStyle(color: dc.muted, fontSize: 13.sp),
-          ),
-          SizedBox(height: 32.h),
-          ...CreditTier.tiers.asMap().entries.map(
-            (e) => _TierRow(
-              tier: e.value,
-              tierIndex: e.key,
-              isBuying: isBuying,
-              onSelect: () => onTierSelected(e.value),
-            ),
+            'Paying. Approve in your wallet if asked.',
+            textAlign: TextAlign.center,
+            style: DreamType.body(14.sp, color: dc.muted),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _Result extends StatelessWidget {
+  final String title;
+  final String text;
+  final Widget action;
+
+  const _Result({
+    required this.title,
+    required this.text,
+    required this.action,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dc = context.dreamColors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: DreamType.title(22.sp, color: dc.onSurface)),
+        SizedBox(height: 6.h),
+        Text(text, style: DreamType.body(14.sp, color: dc.muted)),
+        SizedBox(height: 22.h),
+        action,
+      ],
     );
   }
 }
@@ -220,17 +511,12 @@ class _TierRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    '${tier.solPrice} SOL',
+                    '${formatSol(tier.solPrice)} SOL',
                     style: TextStyle(
                       color: color,
                       fontSize: 16.sp,
                       fontWeight: FontWeight.w800,
                     ),
-                  ),
-                  SizedBox(height: 2.h),
-                  Text(
-                    '~\$${(tier.solPrice * 150).toStringAsFixed(0)}',
-                    style: TextStyle(color: dc.muted, fontSize: 11.sp),
                   ),
                 ],
               ),

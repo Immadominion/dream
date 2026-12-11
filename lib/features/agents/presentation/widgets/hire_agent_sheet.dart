@@ -109,7 +109,7 @@ class _HireAgentSheetState extends ConsumerState<HireAgentSheet>
     super.dispose();
   }
 
-  bool get _budgetOk => _budget != null && _budget! >= kAgentMinBudgetUsd;
+  bool get _budgetOk => agentBudgetOk(_budget);
 
   void _goToSettings() {
     HapticFeedback.selectionClick();
@@ -264,10 +264,11 @@ class _HireAgentSheetState extends ConsumerState<HireAgentSheet>
     final copy = ref.watch(copyTradingProvider);
     final external = ref.watch(phoenixAuthProvider).isExternalWallet;
     final isSample = ref.watch(agentsRosterProvider).isSample;
-    final budgetError =
-        _nextStep == HireNextStep.fixBudget || (!_budgetOk && _budget != null)
-        ? 'Minimum \$${kAgentMinBudgetUsd.toStringAsFixed(0)}.'
-        : null;
+    // The server's reason (too small, too large, more than you have)
+    // wins; otherwise what the app can tell from the number itself.
+    final budgetError = _nextStep == HireNextStep.fixBudget
+        ? (_problem ?? agentBudgetProblem(_budget) ?? 'Minimum \$10.')
+        : agentBudgetProblem(_budget);
 
     return SingleChildScrollView(
       key: const ValueKey('settings'),

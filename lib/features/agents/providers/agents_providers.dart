@@ -149,12 +149,16 @@ enum HireNextStep {
 HireNextStep hireNextStepFor(AgentErrorCode code) => switch (code) {
   AgentErrorCode.needsDelegation => HireNextStep.delegate,
   AgentErrorCode.noCredits => HireNextStep.buyCredits,
-  AgentErrorCode.budgetTooSmall => HireNextStep.fixBudget,
+  AgentErrorCode.budgetTooSmall ||
+  AgentErrorCode.budgetTooLarge ||
+  AgentErrorCode.insufficientFunds => HireNextStep.fixBudget,
   AgentErrorCode.tooManyAgents => HireNextStep.stopAnAgent,
   AgentErrorCode.practiceOnly => HireNextStep.practiceOnly,
   AgentErrorCode.signedOut => HireNextStep.signIn,
   AgentErrorCode.notFound ||
   AgentErrorCode.unauthorized ||
+  AgentErrorCode.freshSignatureRequired ||
+  AgentErrorCode.balanceUnavailable ||
   AgentErrorCode.network ||
   AgentErrorCode.server ||
   AgentErrorCode.unknown => HireNextStep.retry,
