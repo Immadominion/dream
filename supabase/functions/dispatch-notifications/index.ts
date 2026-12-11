@@ -92,6 +92,48 @@ async function getFcmAccessToken() {
   return token.access_token ?? null;
 }
 
+function text(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/**
+ * FCM data for the app's tap handling. A leader's new trade (Smart Copy
+ * alert, event payload `copySignal: true`) carries leader, symbol, side and
+ * leverage so the tap opens the copy sheet already filled in. Every other
+ * event keeps the trade/notifications route. FCM data values must be strings.
+ */
+function pushData(event: NotificationEventRow): Record<string, string> {
+  const base: Record<string, string> = {
+    category: event.category,
+    route: event.symbol ? 'trade' : 'notifications',
+    symbol: event.symbol ?? '',
+    event_id: event.id,
+  };
+
+  const p = event.payload ?? {};
+  if (p.copySignal !== true) return base;
+
+  const leader = text(p.leaderWallet) ?? text(p.leader);
+  const side = text(p.leaderSide) ?? text(p.side);
+  const symbol = text(event.symbol) ?? text(p.symbol);
+  if (!leader || !side || !symbol) return base;
+
+  const data: Record<string, string> = {
+    ...base,
+    route: 'copy',
+    symbol,
+    leader,
+    side,
+  };
+  const leverage = text(p.leverage);
+  if (leverage) data.leverage = leverage;
+  const label = text(p.leaderLabel) ?? text(p.label);
+  if (label) data.label = label;
+  return data;
+}
+
 async function sendPush(
   accessToken: string,
   event: NotificationEventRow,
@@ -118,12 +160,7 @@ async function sendPush(
             title: event.title,
             body: event.body,
           },
-          data: {
-            category: event.category,
-            route: event.symbol ? 'trade' : 'notifications',
-            symbol: event.symbol ?? '',
-            event_id: event.id,
-          },
+          data: pushData(event),
         },
       }),
     },

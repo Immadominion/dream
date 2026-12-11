@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../constants/app_constants.dart';
 import '../../models/phoenix/phoenix_models.dart';
 import '../logger_service.dart';
+import 'phoenix_rate_limit_retry.dart';
 
 final phoenixTraderServiceProvider = Provider<PhoenixTraderService>((ref) {
   final logger = ref.watch(loggerServiceProvider);
@@ -43,6 +44,7 @@ class PhoenixTraderService {
         },
       ),
     );
+    PhoenixRateLimitRetry.attach(_dio);
   }
 
   // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme_palette.dart';
 import 'dream_colors.dart';
+import 'dream_type.dart';
 
 export 'app_theme_palette.dart' show AppColors, ThemeTypography;
 export 'dream_colors.dart' show DreamColors, DreamThemeExtension;
@@ -13,6 +14,7 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      fontFamily: DreamType.family,
       brightness: Brightness.light,
 
       // Color Scheme
@@ -154,6 +156,7 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      fontFamily: DreamType.family,
       brightness: Brightness.dark,
 
       // Color Scheme

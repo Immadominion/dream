@@ -207,6 +207,11 @@ class CopyEngineService {
     _logger.info('Disabled server copy of $leaderWallet', tag: '[CopyEngine]');
   }
 
+  /// The wallet-auth headers for any dream-server route behind `walletAuth`
+  /// (the agents API uses them too).
+  Future<Map<String, String>> authHeaders(String walletAddress) =>
+      _buildAuthHeaders(walletAddress);
+
   // ── Internal helpers ───────────────────────────────────────────────────────
 
   Future<Map<String, String>> _buildAuthHeaders(String walletAddress) async {

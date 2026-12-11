@@ -245,6 +245,24 @@ class CopyTradingNotifier extends Notifier<CopyTradingState> {
 
   // ── Following (server-driven) ──────────────────────────────────────────────
 
+  /// The same server-signer setup copying uses, for other features that trade
+  /// from the Dream wallet while the app is closed (live agents). Returns
+  /// true once the server can sign for this wallet. Wallets signed in from
+  /// outside Dream cannot delegate and get false.
+  Future<bool> ensureDelegation() async {
+    if (!_requireEmbeddedWallet()) return false;
+    final walletAddress = ref.read(clientAuthProvider).walletAddress ?? '';
+    if (walletAddress.isEmpty) return false;
+    try {
+      return await _ensureServerSigner(walletAddress) != null;
+    } catch (e) {
+      ref
+          .read(loggerServiceProvider)
+          .error('Failed to set up server signer: $e', tag: '[CopyTrade]');
+      return false;
+    }
+  }
+
   /// Ensures the embedded wallet has delegated the dream-server signer and is
   /// registered on the backend. Captures on-device consent (Privy `addSigner`)
   /// once, then registers the signer so the server can mirror while offline.

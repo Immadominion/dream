@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/models/phoenix/phoenix_models.dart';
 import '../../../core/services/phoenix/phoenix_market_service.dart';
 import '../../../core/services/phoenix/phoenix_websocket_service.dart';
+import '../data/markets_cache.dart';
 
 // ---------------------------------------------------------------------------
 // State
@@ -60,6 +61,16 @@ class MarketsNotifier extends Notifier<MarketsState> {
   StreamSubscription<AllMidsMessage>? _midsSub;
   StreamSubscription<MarketSnapshotMessage>? _snapshotSub;
   bool _wsStarted = false;
+  final _subscribedSymbols = <String>{};
+  Timer? _quietRetry;
+  int _quietRetries = 0;
+
+  /// After a failed load with a list already on screen, try again quietly.
+  static const _quietRetryDelays = [
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+    Duration(minutes: 5),
+  ];
 
   @override
   MarketsState build() {
@@ -70,23 +81,59 @@ class MarketsNotifier extends Notifier<MarketsState> {
   }
 
   Future<void> _init() async {
+    // Show the last list at once; live prices fill in over the WebSocket
+    // while the fresh list loads.
+    final saved = _readSaved();
+    if (saved.isNotEmpty) {
+      state = state.copyWith(markets: saved, isLoading: false);
+      _ensureWebSocketStarted();
+      _subscribeMarketChannels();
+    }
     await _fetchMarkets();
+  }
+
+  List<PhoenixMarket> _readSaved() {
+    final json = ref.read(marketsCacheProvider).read();
+    if (json == null) return const [];
+    try {
+      return PhoenixMarketService.parseMarkets(json);
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<void> _fetchMarkets() async {
     try {
-      final markets = await ref
+      final json = await ref
           .read(phoenixMarketServiceProvider)
-          .fetchMarkets();
+          .fetchMarketsJson();
+      final markets = PhoenixMarketService.parseMarkets(json);
+      if (!ref.mounted) return;
+      _quietRetry?.cancel();
+      _quietRetries = 0;
       state = state.copyWith(markets: markets, isLoading: false);
+      unawaited(ref.read(marketsCacheProvider).write(json));
       _ensureWebSocketStarted();
       _subscribeMarketChannels();
     } catch (e) {
+      if (!ref.mounted) return;
+      if (state.markets.isNotEmpty) {
+        // Keep the list on screen and try again later, without an error.
+        state = state.copyWith(isLoading: false);
+        _scheduleQuietRetry();
+        return;
+      }
       state = state.copyWith(
         isLoading: false,
         error: 'Failed to load markets: $e',
       );
     }
+  }
+
+  void _scheduleQuietRetry() {
+    if (_quietRetries >= _quietRetryDelays.length) return;
+    _quietRetry?.cancel();
+    _quietRetry = Timer(_quietRetryDelays[_quietRetries++], _fetchMarkets);
   }
 
   void _ensureWebSocketStarted() {
@@ -134,9 +181,9 @@ class MarketsNotifier extends Notifier<MarketsState> {
     if (!_wsStarted) return;
     final ws = ref.read(phoenixWebSocketServiceProvider);
 
-    // Subscribe to each market's detailed channel
+    // Subscribe to each market's detailed channel, once per market.
     for (final m in state.markets) {
-      ws.subscribeMarket(m.symbol);
+      if (_subscribedSymbols.add(m.symbol)) ws.subscribeMarket(m.symbol);
     }
   }
 
@@ -148,7 +195,9 @@ class MarketsNotifier extends Notifier<MarketsState> {
   void _dispose() {
     _midsSub?.cancel();
     _snapshotSub?.cancel();
+    _quietRetry?.cancel();
     _wsStarted = false;
+    _subscribedSymbols.clear();
   }
 }
 

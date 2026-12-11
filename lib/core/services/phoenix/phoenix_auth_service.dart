@@ -11,6 +11,7 @@ import '../secure_storage_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
 import '../../../shared/services/storage_service.dart';
+import 'phoenix_rate_limit_retry.dart';
 
 // Storage keys for persisting the Phoenix JWT pair. These authorize trading,
 // so they live in hardware-backed secure storage (Keystore/Keychain), never
@@ -72,6 +73,7 @@ class PhoenixAuthService {
         },
       ),
     );
+    PhoenixRateLimitRetry.attach(_dio);
   }
 
   // ---------------------------------------------------------------------------

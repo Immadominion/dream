@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+
+import 'dream_type.dart';
 
 /// Internal color palette used by the Flutter ThemeData builders.
 /// These are NOT the same as `app_colors.dart` — these serve
@@ -74,7 +75,7 @@ class AppColors {
 /// Getter-based typography for building ThemeData.
 /// Distinct from the context-aware AppTypography in app_typography.dart.
 class ThemeTypography {
-  static TextStyle get _basePoppins => GoogleFonts.poppins();
+  static TextStyle get _basePoppins => DreamType.base;
 
   // Display Styles
   static TextStyle get displayLarge => _basePoppins.copyWith(

@@ -24,6 +24,7 @@ import 'leaderboard_page.dart';
 import 'health_page.dart';
 import '../../../../core/theme/dream_colors.dart';
 import '../../../settings/presentation/widgets/theme_toggle_tile.dart';
+import '../../../../core/constants/app_constants.dart';
 
 class AccountPage extends ConsumerWidget {
   const AccountPage({super.key});
@@ -545,7 +546,7 @@ class _SettingsSheet extends ConsumerWidget {
   const _SettingsSheet({required this.onSignOut});
 
   static const _twitterUrl = 'https://x.com/HeIsJoel0x';
-  static const _appVersion = '1.0.0';
+  static const _appVersion = AppConstants.appVersion;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -669,6 +670,23 @@ class _SettingsSheet extends ConsumerWidget {
                     icon: PhosphorIcons.buildings(PhosphorIconsStyle.bold),
                     title: 'Powered by',
                     value: 'Phoenix Trade · Solana',
+                  ),
+                  Divider(
+                    color: context.dreamColors.stroke,
+                    height: 1,
+                    indent: 16,
+                    endIndent: 16,
+                  ),
+                  GestureDetector(
+                    onTap: () => launchUrl(
+                      Uri.parse('https://icons8.com'),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                    child: _SheetInfoTile(
+                      icon: PhosphorIcons.sparkle(PhosphorIconsStyle.bold),
+                      title: 'Animations',
+                      value: 'Icons8',
+                    ),
                   ),
                   Divider(
                     color: context.dreamColors.stroke,

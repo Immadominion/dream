@@ -10,8 +10,14 @@ import '../../features/auth/presentation/pages/onboarding_page.dart';
 import '../../features/account/presentation/pages/activate_page.dart';
 import '../../features/navigation/presentation/widgets/main_shell.dart';
 import '../../features/settings/presentation/pages/settings_page.dart';
+import '../../features/agents/models/agent_models.dart';
+import '../../features/agents/presentation/pages/agent_page.dart';
+import '../../features/agents/presentation/pages/shadow_page.dart';
 import '../../features/intelligence/presentation/pages/broadcasters_page.dart';
 import '../../features/intelligence/presentation/pages/broadcaster_dashboard_page.dart';
+import '../../features/intelligence/models/smart_copy_models.dart';
+import '../../features/intelligence/presentation/pages/smart_discover_page.dart';
+import '../../features/intelligence/presentation/pages/trader_report_page.dart';
 import '../../features/trade/presentation/pages/market_trade_page.dart';
 import '../../features/trade/providers/trade_state.dart';
 import '../providers/auth/client_auth_provider.dart';
@@ -90,6 +96,40 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/broadcasters',
         name: 'broadcasters',
         builder: (context, state) => const BroadcastersPage(),
+      ),
+
+      // Smart Copy: find traders, then a report card per wallet.
+      GoRoute(
+        path: SmartDiscoverPage.route,
+        name: 'traders',
+        builder: (context, state) => const SmartDiscoverPage(),
+        routes: [
+          GoRoute(
+            path: ':address',
+            name: 'trader-report',
+            builder: (context, state) => TraderReportPage(
+              address: state.pathParameters['address'] ?? '',
+              seed: state.extra is IntelTrader
+                  ? state.extra as IntelTrader
+                  : null,
+            ),
+          ),
+        ],
+      ),
+
+      // Agents: Shadow (copy trading) first, so it is not read as an id.
+      GoRoute(
+        path: ShadowPage.route,
+        name: 'agent-shadow',
+        builder: (context, state) => const ShadowPage(),
+      ),
+      GoRoute(
+        path: AgentPage.route,
+        name: 'agent',
+        builder: (context, state) => AgentPage(
+          agentId: state.pathParameters['id'] ?? '',
+          initial: state.extra is Agent ? state.extra as Agent : null,
+        ),
       ),
 
       // Broadcaster earnings dashboard (reached from Settings)

@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_colors.dart';
+import 'dream_type.dart';
 
-/// Typography system using Poppins font family
+/// Typography system using the rounded DreamRounded family
 class AppTypography {
   AppTypography._();
 
-  // Base Poppins text style
-  static TextStyle get _baseStyle => GoogleFonts.poppins();
+  // Base rounded text style (tabular figures for prices)
+  static TextStyle get _baseStyle => DreamType.base;
 
   // Display Styles (Largest)
   static TextStyle displayLarge(BuildContext context, {Color? color}) =>

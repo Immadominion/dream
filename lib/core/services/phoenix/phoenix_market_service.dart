@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../constants/app_constants.dart';
 import '../../models/phoenix/phoenix_models.dart';
 import '../logger_service.dart';
+import 'phoenix_rate_limit_retry.dart';
 
 final phoenixMarketServiceProvider = Provider<PhoenixMarketService>((ref) {
   final logger = ref.watch(loggerServiceProvider);
@@ -40,6 +41,7 @@ class PhoenixMarketService {
         },
       ),
     );
+    PhoenixRateLimitRetry.attach(_dio);
   }
 
   // ---------------------------------------------------------------------------
@@ -47,27 +49,30 @@ class PhoenixMarketService {
   // ---------------------------------------------------------------------------
 
   /// Fetch all active markets from GET /exchange/markets.
-  /// Returns markets sorted: active first, then by symbol.
-  Future<List<PhoenixMarket>> fetchMarkets() async {
+  /// Returns markets sorted by symbol.
+  Future<List<PhoenixMarket>> fetchMarkets() async =>
+      parseMarkets(await fetchMarketsJson());
+
+  /// The raw GET /exchange/markets list, as Phoenix sent it, so it can be
+  /// saved and shown on the next start before the network answers.
+  Future<List<dynamic>> fetchMarketsJson() async {
     try {
       _logger.info('Fetching markets list', tag: 'Markets');
       final response = await _dio.get<List<dynamic>>('/exchange/markets');
-      final data = response.data ?? [];
-
-      final markets =
-          data
-              .map((m) => PhoenixMarket.fromApiJson(m as Map<String, dynamic>))
-              .where((m) => m.isActive)
-              .toList()
-            ..sort((a, b) => a.symbol.compareTo(b.symbol));
-
-      _logger.info('Fetched ${markets.length} markets', tag: 'Markets');
-      return markets;
+      return response.data ?? const [];
     } catch (e) {
       _logger.error('fetchMarkets failed', error: e, tag: 'Markets');
       rethrow;
     }
   }
+
+  /// Active markets from a raw /exchange/markets list, sorted by symbol.
+  static List<PhoenixMarket> parseMarkets(List<dynamic> data) =>
+      data
+          .map((m) => PhoenixMarket.fromApiJson(m as Map<String, dynamic>))
+          .where((m) => m.isActive)
+          .toList()
+        ..sort((a, b) => a.symbol.compareTo(b.symbol));
 
   // ---------------------------------------------------------------------------
   // Single market

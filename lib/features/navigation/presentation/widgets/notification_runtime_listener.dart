@@ -51,10 +51,9 @@ class _NotificationRuntimeListenerState
     final walletAddress = auth.walletAddress;
     if (!auth.isAuthenticated || walletAddress == null) return;
 
-    await ref.read(remoteNotificationServiceProvider).syncCurrentDevice(
-      walletAddress: walletAddress,
-      email: auth.userEmail,
-    );
+    await ref
+        .read(remoteNotificationServiceProvider)
+        .syncCurrentDevice(walletAddress: walletAddress, email: auth.userEmail);
   }
 
   @override
@@ -68,11 +67,13 @@ class _NotificationRuntimeListenerState
 
       if (walletChanged || emailChanged || becameAuthenticated) {
         unawaited(
-          ref.read(remoteNotificationServiceProvider).syncCurrentDevice(
-            walletAddress: next.walletAddress!,
-            email: next.userEmail,
-            force: becameAuthenticated,
-          ),
+          ref
+              .read(remoteNotificationServiceProvider)
+              .syncCurrentDevice(
+                walletAddress: next.walletAddress!,
+                email: next.userEmail,
+                force: becameAuthenticated,
+              ),
         );
       }
     });

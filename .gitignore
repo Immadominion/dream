@@ -56,3 +56,8 @@ ios/.symlinks/
 # Firebase config — contains project-specific keys
 android/app/google-services.json
 ios/Runner/GoogleService-Info.plist
+
+# Icons8 animations: licensed files, kept out of this public repo.
+# CI restores them; see third_party/icons8/README.md.
+/assets/lottie/icons8/*.json
+/third_party/icons8/originals/

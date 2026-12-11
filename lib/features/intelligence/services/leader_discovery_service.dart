@@ -7,6 +7,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/models/phoenix/phoenix_trader_models.dart';
 import '../../../core/services/logger_service.dart';
 import '../models/intelligence_models.dart';
+import '../../../core/services/phoenix/phoenix_rate_limit_retry.dart';
 
 final leaderDiscoveryServiceProvider = Provider<LeaderDiscoveryService>((ref) {
   final logger = ref.watch(loggerServiceProvider);
@@ -28,6 +29,7 @@ class LeaderDiscoveryService {
         receiveTimeout: const Duration(seconds: 10),
       ),
     );
+    PhoenixRateLimitRetry.attach(_phoenixDio);
 
     _workerDio = Dio(
       BaseOptions(
@@ -84,6 +86,10 @@ class LeaderDiscoveryService {
       LeaderProfile(address: trimmed, label: label, isLoading: true),
     );
   }
+
+  /// Registered broadcasters (name, copier count) without the per-wallet
+  /// stats calls. Smart Copy uses it only to badge rows it already has.
+  Future<List<LeaderProfile>> loadBroadcasterRegistry() => _loadBroadcasters();
 
   Future<List<LeaderProfile>> _loadBroadcasters({
     String sort = 'earnings',

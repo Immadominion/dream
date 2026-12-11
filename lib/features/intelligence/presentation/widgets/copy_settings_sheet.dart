@@ -7,20 +7,49 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../../../../core/providers/solana/wallet_name_provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/dream_colors.dart';
+import '../../../../core/theme/dream_type.dart';
 import '../../../../core/utils/format_utils.dart';
+import '../../../../shared/widgets/dream_kit.dart';
+import '../../models/copy_signal.dart';
 import '../../models/intelligence_models.dart';
+import '../../models/smart_copy_models.dart';
+import '../../utils/smart_copy_format.dart';
+import 'before_you_copy_panel.dart';
+import 'smart_copy_widgets.dart';
+
+/// What confirming the sheet does.
+enum CopySheetMode { start, update, resume }
 
 /// Bottom sheet for configuring copy settings before following a leader.
+///
+/// Top to bottom: who you copy, the amount per trade, the market check,
+/// the two limits (slippage, stop), and one confirm button.
 class CopySettingsSheet extends ConsumerStatefulWidget {
   final LeaderProfile leader;
   final CopySettings initial;
   final ValueChanged<CopySettings> onConfirm;
+  final CopySheetMode mode;
+
+  /// Markets the leader is in; each gets a "Before you copy" check.
+  final List<CopyCheckTarget> checkTargets;
+  final String? focusTargetKey;
+
+  /// Set when the sheet opens from a trade alert.
+  final CopySignal? signal;
+
+  /// When set, the confirm button is disabled and says why.
+  final String? blockedReason;
 
   const CopySettingsSheet({
     super.key,
     required this.leader,
     required this.initial,
     required this.onConfirm,
+    this.mode = CopySheetMode.start,
+    this.checkTargets = const [],
+    this.focusTargetKey,
+    this.signal,
+    this.blockedReason,
   });
 
   static Future<void> show(
@@ -28,18 +57,39 @@ class CopySettingsSheet extends ConsumerStatefulWidget {
     required LeaderProfile leader,
     CopySettings initial = const CopySettings(),
     required ValueChanged<CopySettings> onConfirm,
+    CopySheetMode mode = CopySheetMode.start,
+    List<CopyCheckTarget> checkTargets = const [],
+    String? focusTargetKey,
+    CopySignal? signal,
+    String? blockedReason,
   }) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (_) => CopySettingsSheet(
         leader: leader,
         initial: initial,
         onConfirm: onConfirm,
+        mode: mode,
+        checkTargets: _withSignal(checkTargets, signal),
+        focusTargetKey: focusTargetKey,
+        signal: signal,
+        blockedReason: blockedReason,
       ),
     );
+  }
+
+  /// The alert's market first, then the leader's other open markets.
+  static List<CopyCheckTarget> _withSignal(
+    List<CopyCheckTarget> targets,
+    CopySignal? signal,
+  ) {
+    if (signal == null) return targets;
+    final focus = signal.target;
+    return [focus, ...targets.where((t) => t.key != focus.key)];
   }
 
   @override
@@ -69,6 +119,12 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
     super.dispose();
   }
 
+  static const _minStop = 0.01;
+  static const _maxStop = 0.5;
+
+  /// One-tap amounts under the field, in USDC.
+  static const _presets = [25.0, 50.0, 100.0, 250.0];
+
   void _confirm() {
     HapticFeedback.mediumImpact();
     Navigator.of(context).pop();
@@ -81,47 +137,88 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
     );
   }
 
+  /// One-tap fill from the suggested stop. Percent in, ratio stored.
+  void _useSuggestedStop(double pct) {
+    setState(() => _stopLoss = (pct / 100).clamp(_minStop, _maxStop));
+  }
+
+  /// A preset writes the same value typing would.
+  void _usePreset(double usdc) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final text = usdc.toStringAsFixed(0);
+    _usdcController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    setState(() => _copyUSDC = usdc);
+  }
+
+  /// [name] is the title the sheet shows: label, then domain, then address.
+  String _confirmLabel(String name) => switch (widget.mode) {
+    CopySheetMode.start => 'Copy $name',
+    CopySheetMode.update => 'Save settings',
+    CopySheetMode.resume => 'Resume copying',
+  };
+
+  IconData get _confirmIcon => widget.blockedReason != null
+      ? PhosphorIcons.lockSimple(PhosphorIconsStyle.fill)
+      : switch (widget.mode) {
+          CopySheetMode.start => PhosphorIcons.copy(PhosphorIconsStyle.fill),
+          CopySheetMode.update => PhosphorIcons.floppyDisk(
+            PhosphorIconsStyle.fill,
+          ),
+          CopySheetMode.resume => PhosphorIcons.play(PhosphorIconsStyle.fill),
+        };
+
   @override
   Widget build(BuildContext context) {
     final colors = context.dreamColors;
     final leader = widget.leader;
     final domain = ref.watch(walletNameProvider(leader.address)).asData?.value;
+    final signal = widget.signal;
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
-      child: Container(
-        decoration: BoxDecoration(
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
           color: colors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24.r)),
+          shape: RoundedSuperellipseBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(30.r)),
+          ),
         ),
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: EdgeInsets.fromLTRB(
-              20.w,
+              16.w,
               8.h,
-              20.w,
+              16.w,
               MediaQuery.of(context).viewInsets.bottom + 16.h,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _DragHandle(),
+                const _DragHandle(),
                 SizedBox(height: 14.h),
-                _LeaderIdentity(leader: leader, domain: domain),
+                if (signal != null) ...[
+                  _SignalBanner(signal: signal),
+                  SizedBox(height: 8.h),
+                ],
+                _LeaderIdentity(
+                  leader: leader,
+                  domain: domain,
+                  mode: widget.mode,
+                ),
                 if (_hasStats(leader)) ...[
-                  SizedBox(height: 10.h),
+                  SizedBox(height: 8.h),
                   _StatStrip(leader: leader),
                 ],
-                SizedBox(height: 20.h),
-                _FieldLabel(
-                  'Amount per copied trade',
-                  hint: 'USDC committed each time they open',
-                ),
-                SizedBox(height: 12.h),
+                SizedBox(height: 22.h),
+                const _SectionLabel('Amount per copied trade'),
+                SizedBox(height: 10.h),
                 _AmountField(
                   controller: _usdcController,
                   focusNode: _usdcFocus,
@@ -132,42 +229,72 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
                     }
                   },
                 ),
-                SizedBox(height: 22.h),
-                _SliderRow(
+                SizedBox(height: 10.h),
+                _Presets(
+                  values: _presets,
+                  current: _copyUSDC,
+                  onPick: _usePreset,
+                ),
+                SizedBox(height: 8.h),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4.w),
+                  child: Text(
+                    'USDC committed each time they open a trade.',
+                    style: DreamType.body(11.5.sp, color: colors.muted),
+                  ),
+                ),
+                if (widget.checkTargets.isNotEmpty) ...[
+                  SizedBox(height: 24.h),
+                  const _SectionLabel('Before you copy'),
+                  SizedBox(height: 10.h),
+                  BeforeYouCopyPanel(
+                    targets: widget.checkTargets,
+                    initialTargetKey: widget.focusTargetKey,
+                    sizeUsd: _copyUSDC,
+                    onUseStop: _useSuggestedStop,
+                    currentStopPct: _stopLoss * 100,
+                  ),
+                ] else ...[
+                  SizedBox(height: 14.h),
+                  const _NoOpenTradesNote(),
+                ],
+                SizedBox(height: 24.h),
+                const _SectionLabel('Limits'),
+                SizedBox(height: 10.h),
+                _SettingTile(
+                  icon: PhosphorIcons.gauge(PhosphorIconsStyle.fill),
                   label: 'Max slippage',
-                  value: '${(_slippage * 100).toStringAsFixed(1)}%',
+                  valueText: '${(_slippage * 100).toStringAsFixed(1)}%',
                   accent: AppColors.primary,
-                  slider: Slider(
-                    value: _slippage,
-                    min: 0.001,
-                    max: 0.05,
-                    divisions: 49,
-                    activeColor: AppColors.primary,
-                    inactiveColor: colors.stroke.withValues(alpha: 0.6),
-                    onChanged: (v) => setState(() => _slippage = v),
-                  ),
+                  value: _slippage,
+                  min: 0.001,
+                  max: 0.05,
+                  divisions: 49,
+                  onChanged: (v) => setState(() => _slippage = v),
                 ),
-                SizedBox(height: 6.h),
-                _SliderRow(
+                SizedBox(height: 8.h),
+                _SettingTile(
+                  icon: PhosphorIcons.shieldCheck(PhosphorIconsStyle.fill),
                   label: 'Stop-loss from entry',
-                  value: '${(_stopLoss * 100).toStringAsFixed(0)}%',
+                  valueText: _stopLabel(_stopLoss),
                   accent: AppColors.warning,
-                  slider: Slider(
-                    value: _stopLoss,
-                    min: 0.05,
-                    max: 0.5,
-                    divisions: 45,
-                    activeColor: AppColors.warning,
-                    inactiveColor: colors.stroke.withValues(alpha: 0.6),
-                    onChanged: (v) => setState(() => _stopLoss = v),
-                  ),
+                  value: _stopLoss.clamp(_minStop, _maxStop),
+                  min: _minStop,
+                  max: _maxStop,
+                  divisions: 49,
+                  onChanged: (v) => setState(() => _stopLoss = v),
                 ),
-                SizedBox(height: 20.h),
-                _MirrorNote(),
-                SizedBox(height: 18.h),
+                SizedBox(height: 22.h),
+                const _MirrorNote(),
+                SizedBox(height: 12.h),
                 _ConfirmButton(
-                  label: 'Copy ${leader.displayLabel}',
-                  onTap: _confirm,
+                  label:
+                      widget.blockedReason ??
+                      _confirmLabel(
+                        leader.label ?? domain ?? leader.displayLabel,
+                      ),
+                  icon: _confirmIcon,
+                  onTap: widget.blockedReason == null ? _confirm : null,
                 ),
               ],
             ),
@@ -179,6 +306,97 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
 
   bool _hasStats(LeaderProfile leader) =>
       leader.hasPnlHistory || leader.copierCount > 0 || leader.winRate > 0;
+
+  /// Whole percents read as `20%`; a filled suggestion like 7.5 keeps its
+  /// decimal so the slider shows exactly what was offered.
+  static String _stopLabel(double ratio) {
+    final pct = ratio * 100;
+    final whole = (pct - pct.roundToDouble()).abs() < 0.05;
+    return '${pct.toStringAsFixed(whole ? 0 : 1)}%';
+  }
+}
+
+// ── Alert context ─────────────────────────────────────────────────────────────
+
+class _SignalBanner extends StatelessWidget {
+  final CopySignal signal;
+
+  const _SignalBanner({required this.signal});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.dreamColors;
+    final isLong = signal.side == 'long';
+    final sideColor = isLong ? AppColors.bullish : AppColors.bearish;
+    final lev = signal.leverage == null
+        ? ''
+        : ' at ${scLeverage(signal.leverage)}';
+
+    return DreamTile(
+      padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 12.h),
+      color: colors.primary.withValues(alpha: 0.12),
+      child: Row(
+        children: [
+          Icon(
+            PhosphorIcons.bellRinging(PhosphorIconsStyle.fill),
+            size: 20.sp,
+            color: AppColors.primaryLight,
+          ),
+          SizedBox(width: 10.w),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  const TextSpan(text: 'New trade: '),
+                  TextSpan(
+                    text: '${signal.symbol} ${isLong ? 'Long' : 'Short'}',
+                    style: TextStyle(
+                      color: sideColor,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  TextSpan(text: lev),
+                ],
+              ),
+              style: DreamType.title(
+                14.sp,
+                color: colors.onSurface,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoOpenTradesNote extends StatelessWidget {
+  const _NoOpenTradesNote();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.dreamColors;
+    return DreamTile(
+      padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 12.h),
+      child: Row(
+        children: [
+          Icon(
+            PhosphorIcons.hourglass(PhosphorIconsStyle.fill),
+            size: 20.sp,
+            color: colors.muted,
+          ),
+          SizedBox(width: 10.w),
+          Expanded(
+            child: Text(
+              'No open trades right now. Each new trade is copied at this amount.',
+              style: DreamType.body(12.5.sp, color: colors.muted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ── Identity ──────────────────────────────────────────────────────────────────
@@ -186,91 +404,93 @@ class _CopySettingsSheetState extends ConsumerState<CopySettingsSheet> {
 class _LeaderIdentity extends StatelessWidget {
   final LeaderProfile leader;
   final String? domain;
+  final CopySheetMode mode;
 
-  const _LeaderIdentity({required this.leader, this.domain});
+  const _LeaderIdentity({
+    required this.leader,
+    this.domain,
+    this.mode = CopySheetMode.start,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.dreamColors;
     final title = leader.label ?? domain ?? leader.displayLabel;
-    final subtitle = switch ((leader.label, domain)) {
+    final named = switch ((leader.label, domain)) {
       (String _, String d) => d,
       (String _, null) => _short(leader.address),
       (null, String _) => _short(leader.address),
       _ => null,
     };
+    // A label that is the domain itself would show the same name twice.
+    final subtitle = named == title ? _short(leader.address) : named;
+    final paused = mode == CopySheetMode.resume;
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: colors.onSurface,
-                  fontSize: 17.sp,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.4,
-                ),
-              ),
-              if (subtitle != null) ...[
-                SizedBox(height: 3.h),
+    return DreamTile(
+      padding: EdgeInsets.all(12.r),
+      child: Row(
+        children: [
+          SmartAvatar(label: title, size: 44.r),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  subtitle,
+                  title,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: colors.mutedSecondary,
-                    fontSize: 12.sp,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  style: DreamType.title(
+                    17.sp,
+                    color: colors.onSurface,
+                    weight: FontWeight.w800,
                   ),
                 ),
+                if (subtitle != null) ...[
+                  SizedBox(height: 3.h),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: DreamType.body(12.sp, color: colors.muted),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        if (leader.isRegistered) ...[SizedBox(width: 10.w), _VerifiedBadge()],
-      ],
+          if (leader.isBroadcaster || mode != CopySheetMode.start) ...[
+            SizedBox(width: 10.w),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (leader.isBroadcaster)
+                  DreamChip(
+                    text: 'Broadcaster',
+                    color: AppColors.primaryLight,
+                    icon: PhosphorIcons.broadcast(PhosphorIconsStyle.fill),
+                  ),
+                if (leader.isBroadcaster && mode != CopySheetMode.start)
+                  SizedBox(height: 6.h),
+                if (mode != CopySheetMode.start)
+                  DreamChip(
+                    text: paused ? 'Copying paused' : 'You copy them',
+                    color: paused ? AppColors.warning : AppColors.bullish,
+                    icon: paused
+                        ? PhosphorIcons.pause(PhosphorIconsStyle.fill)
+                        : PhosphorIcons.checkCircle(PhosphorIconsStyle.fill),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 
   String _short(String address) {
     if (address.length <= 10) return address;
     return '${address.substring(0, 4)}…${address.substring(address.length - 4)}';
-  }
-}
-
-class _VerifiedBadge extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 9.w, vertical: 5.h),
-      decoration: BoxDecoration(
-        color: AppColors.primary.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20.r),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            PhosphorIcons.broadcast(PhosphorIconsStyle.fill),
-            size: 11.r,
-            color: AppColors.primary,
-          ),
-          SizedBox(width: 5.w),
-          Text(
-            'Broadcaster',
-            style: TextStyle(
-              color: AppColors.primary,
-              fontSize: 10.sp,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -286,91 +506,43 @@ class _StatStrip extends StatelessWidget {
 
     if (leader.hasPnlHistory) {
       items.add(
-        _InlineStat(
+        DreamStat(
           label: '7d PnL',
           value: formatPnl(leader.pnl7d),
+          valueSize: 18.sp,
           valueColor: leader.pnl7d >= 0 ? AppColors.bullish : AppColors.bearish,
         ),
       );
     }
     if (leader.winRate > 0) {
       final pct = leader.winRate <= 1 ? leader.winRate * 100 : leader.winRate;
-      items.add(_InlineStat(label: 'Win', value: '${pct.toStringAsFixed(0)}%'));
+      items.add(
+        DreamStat(
+          label: 'Win',
+          value: '${pct.toStringAsFixed(0)}%',
+          valueSize: 18.sp,
+        ),
+      );
     }
     if (leader.copierCount > 0) {
-      items.add(_InlineStat(label: 'Copiers', value: '${leader.copierCount}'));
+      items.add(
+        DreamStat(
+          label: 'Copiers',
+          value: '${leader.copierCount}',
+          valueSize: 18.sp,
+        ),
+      );
     }
 
-    return Wrap(spacing: 12.w, runSpacing: 6.h, children: items);
-  }
-}
-
-class _InlineStat extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color? valueColor;
-
-  const _InlineStat({
-    required this.label,
-    required this.value,
-    this.valueColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.dreamColors;
-    return RichText(
-      text: TextSpan(
-        children: [
-          TextSpan(
-            text: '$label ',
-            style: TextStyle(
-              color: colors.mutedSecondary,
-              fontSize: 11.sp,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          TextSpan(
-            text: value,
-            style: TextStyle(
-              color: valueColor ?? colors.onSurface,
-              fontSize: 11.sp,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Inputs ────────────────────────────────────────────────────────────────────
-
-class _FieldLabel extends StatelessWidget {
-  final String text;
-  final String? hint;
-  const _FieldLabel(this.text, {this.hint});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.dreamColors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: [
-        Text(
-          text,
-          style: TextStyle(
-            color: colors.onSurface,
-            fontSize: 14.sp,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        if (hint != null) ...[
-          SizedBox(height: 3.h),
-          Text(
-            hint!,
-            style: TextStyle(color: colors.mutedSecondary, fontSize: 11.sp),
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) SizedBox(width: 8.w),
+          Expanded(
+            child: DreamTile(
+              padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 11.h),
+              child: items[i],
+            ),
           ),
         ],
       ],
@@ -378,6 +550,25 @@ class _FieldLabel extends StatelessWidget {
   }
 }
 
+// ── Inputs ────────────────────────────────────────────────────────────────────
+
+class _SectionLabel extends StatelessWidget {
+  final String text;
+  const _SectionLabel(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 4.w),
+      child: Text(
+        text.toUpperCase(),
+        style: DreamType.label(11.sp, color: context.dreamColors.muted),
+      ),
+    );
+  }
+}
+
+/// The amount, big, in a pressed-in well.
 class _AmountField extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -392,68 +583,182 @@ class _AmountField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.dreamColors;
-    return Container(
-      height: 54.h,
-      padding: EdgeInsets.symmetric(horizontal: 16.w),
-      decoration: BoxDecoration(
-        color: colors.surfaceVariant,
-        borderRadius: BorderRadius.circular(16.r),
-        border: Border.all(color: colors.stroke.withValues(alpha: 0.7)),
-      ),
-      child: Row(
-        children: [
-          Text(
-            '\$',
-            style: TextStyle(
-              color: colors.mutedSecondary,
-              fontSize: 20.sp,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          SizedBox(width: 6.w),
-          Expanded(
-            child: TextField(
-              controller: controller,
-              focusNode: focusNode,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-              ],
-              onChanged: onChanged,
-              cursorColor: colors.primary,
-              textAlignVertical: TextAlignVertical.center,
-              style: TextStyle(
-                color: colors.onSurface,
-                fontSize: 22.sp,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                isDense: true,
-                hintText: '50',
-                hintStyle: TextStyle(
-                  color: colors.mutedSecondary,
-                  fontSize: 22.sp,
-                  fontWeight: FontWeight.w600,
-                ),
-                focusedBorder: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                errorBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
+    final s = DreamSurfaces.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final numberStyle = DreamType.number(36.sp, color: colors.onSurface);
 
-                contentPadding: EdgeInsets.zero,
+    return GestureDetector(
+      onTap: focusNode.requestFocus,
+      child: Container(
+        height: 70.h,
+        padding: EdgeInsets.symmetric(horizontal: 18.w),
+        decoration: ShapeDecoration(
+          shape: dreamShape(20.r),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: dark
+                ? [const Color(0xFF09090B), s.inset]
+                : [const Color(0xFFE3E4E8), s.inset],
+          ),
+          shadows: [
+            BoxShadow(
+              color: dark ? const Color(0x14FFFFFF) : Colors.white,
+              offset: const Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Text('\$', style: DreamType.number(26.sp, color: colors.muted)),
+            SizedBox(width: 6.w),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                ],
+                onChanged: onChanged,
+                cursorColor: colors.primary,
+                textAlignVertical: TextAlignVertical.center,
+                style: numberStyle,
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  filled: false,
+                  hintText: '50',
+                  hintStyle: numberStyle.copyWith(color: colors.muted),
+                  focusedBorder: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.zero,
+                ),
               ),
             ),
+            Text('USDC', style: DreamType.label(12.sp, color: colors.muted)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Raised one-tap amounts; the one in the field is the lighter face.
+class _Presets extends StatelessWidget {
+  final List<double> values;
+  final double current;
+  final ValueChanged<double> onPick;
+
+  const _Presets({
+    required this.values,
+    required this.current,
+    required this.onPick,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (var i = 0; i < values.length; i++) ...[
+          if (i > 0) SizedBox(width: 8.w),
+          Expanded(
+            child: DreamButton(
+              label: '\$${values[i].toStringAsFixed(0)}',
+              size: DreamButtonSize.small,
+              tone: values[i] == current
+                  ? DreamButtonTone.raisedHigh
+                  : DreamButtonTone.raised,
+              onPressed: () => onPick(values[i]),
+            ),
           ),
-          Text(
-            'USDC',
-            style: TextStyle(
-              color: colors.muted,
-              fontSize: 13.sp,
-              fontWeight: FontWeight.w700,
+        ],
+      ],
+    );
+  }
+}
+
+/// One limit: icon, name and value on top, the slider under.
+class _SettingTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String valueText;
+  final Color accent;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  const _SettingTile({
+    required this.icon,
+    required this.label,
+    required this.valueText,
+    required this.accent,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.dreamColors;
+    final s = DreamSurfaces.of(context);
+    return DreamTile(
+      padding: EdgeInsets.fromLTRB(14.w, 13.h, 14.w, 10.h),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20.sp, color: accent),
+              SizedBox(width: 10.w),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: DreamType.title(
+                    14.5.sp,
+                    color: colors.onSurface,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              SizedBox(width: 8.w),
+              Text(valueText, style: DreamType.number(19.sp, color: accent)),
+            ],
+          ),
+          SizedBox(height: 10.h),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 6.h,
+              activeTrackColor: accent,
+              inactiveTrackColor: s.inset,
+              thumbColor: Colors.white,
+              overlayShape: SliderComponentShape.noOverlay,
+              thumbShape: RoundSliderThumbShape(
+                enabledThumbRadius: 10.r,
+                elevation: 3,
+                pressedElevation: 5,
+              ),
+              activeTickMarkColor: Colors.transparent,
+              inactiveTickMarkColor: Colors.transparent,
+              trackShape: const RoundedRectSliderTrackShape(),
+            ),
+            child: Slider(
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
             ),
           ),
         ],
@@ -462,149 +767,70 @@ class _AmountField extends StatelessWidget {
   }
 }
 
-class _SliderRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color accent;
-  final Widget slider;
-
-  const _SliderRow({
-    required this.label,
-    required this.value,
-    required this.accent,
-    required this.slider,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.dreamColors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: colors.muted,
-                fontSize: 13.sp,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: EdgeInsets.symmetric(horizontal: 9.w, vertical: 3.h),
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(7.r),
-              ),
-              child: Text(
-                value,
-                style: TextStyle(
-                  color: accent,
-                  fontSize: 12.sp,
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-        ),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 3.h,
-            overlayShape: SliderComponentShape.noOverlay,
-            thumbShape: RoundSliderThumbShape(enabledThumbRadius: 7.r),
-          ),
-          child: slider,
-        ),
-      ],
-    );
-  }
-}
-
+/// What confirming means, kept next to the button.
 class _MirrorNote extends StatelessWidget {
+  const _MirrorNote();
+
   @override
   Widget build(BuildContext context) {
     final colors = context.dreamColors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          PhosphorIcons.warningCircle(PhosphorIconsStyle.fill),
-          size: 14.r,
-          color: colors.mutedSecondary,
-        ),
-        SizedBox(width: 8.w),
-        Expanded(
-          child: Text(
-            'New positions open automatically. '
-            'Pause or unfollow anytime.',
-            style: TextStyle(
-              color: colors.mutedSecondary,
-              fontSize: 11.sp,
-              height: 1.45,
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 4.w),
+      child: Row(
+        children: [
+          Icon(
+            PhosphorIcons.lightning(PhosphorIconsStyle.fill),
+            size: 18.sp,
+            color: colors.muted,
+          ),
+          SizedBox(width: 10.w),
+          Expanded(
+            child: Text(
+              'New positions open automatically. Pause or unfollow anytime.',
+              style: DreamType.body(12.sp, color: colors.muted),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
 class _ConfirmButton extends StatelessWidget {
   final String label;
-  final VoidCallback onTap;
-  const _ConfirmButton({required this.label, required this.onTap});
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  const _ConfirmButton({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 52.h,
-      child: ElevatedButton(
-        onPressed: onTap,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primary,
-          foregroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(50.r),
-          ),
-          elevation: 0,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(PhosphorIcons.copy(PhosphorIconsStyle.bold), size: 17.r),
-            SizedBox(width: 9.w),
-            Flexible(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15.sp,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.2,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return DreamButton(
+      label: label,
+      icon: icon,
+      // A blocked confirm reads as grey, not as a faded accent.
+      tone: onTap == null ? DreamButtonTone.raised : DreamButtonTone.accent,
+      onPressed: onTap,
     );
   }
 }
 
 class _DragHandle extends StatelessWidget {
+  const _DragHandle();
+
   @override
   Widget build(BuildContext context) {
     return Center(
       child: Container(
         width: 40.w,
-        height: 4.h,
-        decoration: BoxDecoration(
+        height: 5.h,
+        decoration: ShapeDecoration(
+          shape: const StadiumBorder(),
           color: context.dreamColors.stroke,
-          borderRadius: BorderRadius.circular(2.r),
         ),
       ),
     );

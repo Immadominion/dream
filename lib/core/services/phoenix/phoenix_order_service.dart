@@ -12,6 +12,7 @@ import '../logger_service.dart';
 import '../phoenix/phoenix_auth_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import 'phoenix_rate_limit_retry.dart';
 
 final phoenixOrderServiceProvider = Provider<PhoenixOrderService>((ref) {
   final logger = ref.watch(loggerServiceProvider);
@@ -113,6 +114,7 @@ class PhoenixOrderService {
         AppConstants.heliusRpcUrl.replaceFirst('https', 'wss'),
       ),
     );
+    PhoenixRateLimitRetry.attach(_dio);
   }
 
   // ---------------------------------------------------------------------------
@@ -565,7 +567,9 @@ class PhoenixOrderService {
         _mwaService.connectedPublicKey == authority;
 
     if (isMwa) {
-      final result = await _mwaService.signMessage(base64Encode(messageBytes));
+      final result = await _mwaService.signTransactionMessage(
+        Uint8List.fromList(messageBytes),
+      );
       if (!result.success || result.signature == null) {
         throw Exception('MWA signing failed: ${result.error}');
       }

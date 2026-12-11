@@ -45,6 +45,14 @@ jobs:
             - name: Create .env
               run: echo "${{ secrets.DREAM_ENV }}" > .env
 
+            - name: Restore Icons8 animations
+              # Licensed files, kept out of this public repo. The secret is a
+              # base64 tar.gz of assets/lottie/icons8 (third_party/icons8/README.md).
+              run: |
+                  mkdir -p assets/lottie/icons8
+                  echo "${{ secrets.ICONS8_LOTTIE_TGZ }}" | base64 -d | tar -xz -C assets/lottie/icons8
+                  (cd assets/lottie/icons8 && shasum -a 256 -c ../../../third_party/icons8/SHA256SUMS)
+
             # ── Android ──────────────────────────────────────────────────────────────
             - name: Shorebird release (Android)
               if: ${{ github.event.inputs.platform == 'android' }}

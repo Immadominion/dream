@@ -1,78 +1,51 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../../../core/theme/dream_colors.dart';
+import '../../../../core/theme/dream_type.dart';
+import '../../../../shared/widgets/dream_kit.dart';
 import '../../models/intelligence_models.dart';
 import '../../providers/copy_trading_provider.dart';
-import 'copy_trade_page.dart';
 
-/// Copy-trading home: mirror Phoenix traders onto your own wallet.
-class IntelligenceTabPage extends ConsumerWidget {
-  const IntelligenceTabPage({super.key});
+/// Credits: one balance for every live trade an agent opens (a copy included).
+/// The pill shows it and opens the top-up sheet.
+class CreditsPill extends ConsumerWidget {
+  const CreditsPill({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(copyTradingProvider);
-
-    return Scaffold(
-      backgroundColor: context.dreamColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(24.w, 8.h, 16.w, 4.h),
-              child: Row(
-                children: [
-                  Text(
-                    'Copy Trading',
-                    style: TextStyle(
-                      color: context.dreamColors.onSurface,
-                      fontSize: 17.sp,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                  const Spacer(),
-                  // Credits — battery icon tappable to top up
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.lightImpact();
-                      _showPurchaseSheet(context, ref);
-                    },
-                    child: _BatteryCredits(
-                      credits: state.points,
-                      isLoading: state.isLoadingCredits,
-                    ),
-                  ),
-                  SizedBox(width: 16.w),
-                ],
-              ),
-            ),
-            const Expanded(child: CopyTradePage()),
-          ],
+    return Semantics(
+      button: true,
+      label: '${state.points} credits. Get more',
+      excludeSemantics: true,
+      child: DreamPress(
+        onTap: () => showCreditsSheet(context, ref),
+        child: _BatteryCredits(
+          credits: state.points,
+          isLoading: state.isLoadingCredits,
         ),
       ),
     );
   }
+}
 
-  void _showPurchaseSheet(BuildContext context, WidgetRef ref) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _PurchaseSheet(
-        isBuying: ref.read(copyTradingProvider).isBuying,
-        onTierSelected: (tier) {
-          Navigator.of(context).pop();
-          ref.read(copyTradingProvider.notifier).purchaseCredits(tier);
-        },
-      ),
-    );
-  }
+/// The top-up sheet: three packs, paid in SOL.
+Future<void> showCreditsSheet(BuildContext context, WidgetRef ref) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) => _PurchaseSheet(
+      isBuying: ref.read(copyTradingProvider).isBuying,
+      onTierSelected: (tier) {
+        Navigator.of(sheetContext).pop();
+        ref.read(copyTradingProvider.notifier).purchaseCredits(tier);
+      },
+    ),
+  );
 }
 
 // ── Purchase sheet ───────────────────────────────────────────────────────────
@@ -118,7 +91,7 @@ class _PurchaseSheet extends StatelessWidget {
             ),
           ),
           Text(
-            'Copy Credits',
+            'Credits',
             style: TextStyle(
               color: dc.onSurface,
               fontSize: 22.sp,
@@ -128,7 +101,7 @@ class _PurchaseSheet extends StatelessWidget {
           ),
           SizedBox(height: 6.h),
           Text(
-            'Each mirrored trade open uses 1 credit. Credits never expire.',
+            'Each live trade an agent opens uses 1 credit. Practice is free. Credits never expire.',
             style: TextStyle(color: dc.muted, fontSize: 13.sp),
           ),
           SizedBox(height: 32.h),
@@ -279,17 +252,8 @@ class _BatteryCredits extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (isLoading) {
-      return SizedBox(
-        width: 18.r,
-        height: 18.r,
-        child: CircularProgressIndicator(
-          strokeWidth: 1.5,
-          color: context.dreamColors.muted,
-        ),
-      );
-    }
     final dc = context.dreamColors;
+    final s = DreamSurfaces.of(context);
     final (icon, color) = switch (credits) {
       0 => (PhosphorIcons.batteryWarning(PhosphorIconsStyle.fill), dc.error),
       < 10 => (PhosphorIcons.batteryLow(PhosphorIconsStyle.fill), dc.warning),
@@ -299,6 +263,60 @@ class _BatteryCredits extends StatelessWidget {
       ),
       _ => (PhosphorIcons.batteryFull(PhosphorIconsStyle.fill), dc.success),
     };
-    return Icon(icon, size: 22.r, color: color);
+    return Container(
+      padding: const EdgeInsets.all(1),
+      decoration: ShapeDecoration(
+        shape: const StadiumBorder(),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [s.rimLight, s.rimLight.withValues(alpha: 0)],
+        ),
+        shadows: [
+          BoxShadow(
+            color: s.shadow.withValues(alpha: 0.45),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Container(
+        height: 36.h,
+        padding: EdgeInsets.symmetric(horizontal: 12.w),
+        decoration: ShapeDecoration(
+          shape: const StadiumBorder(),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [s.raisedTop, s.raisedBottom],
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isLoading)
+              SizedBox(
+                width: 16.r,
+                height: 16.r,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.5,
+                  color: dc.muted,
+                ),
+              )
+            else
+              Icon(icon, size: 20.r, color: color),
+            SizedBox(width: 6.w),
+            Text(
+              isLoading ? '…' : '$credits',
+              style: DreamType.title(
+                15.sp,
+                color: dc.onSurface,
+                weight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

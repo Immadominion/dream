@@ -32,7 +32,9 @@ class LeaderCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.dreamColors.surfaceVariant,
         borderRadius: BorderRadius.circular(12.r),
-        border: Border.all(color: context.dreamColors.stroke.withValues(alpha: 0.6)),
+        border: Border.all(
+          color: context.dreamColors.stroke.withValues(alpha: 0.6),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -160,7 +162,9 @@ class _LiveBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = active ? AppColors.success : context.dreamColors.mutedSecondary;
+    final color = active
+        ? AppColors.success
+        : context.dreamColors.mutedSecondary;
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 5.w, vertical: 2.h),
       decoration: BoxDecoration(
@@ -193,7 +197,10 @@ class _InlineMetric extends StatelessWidget {
         children: [
           Text(
             '$label ',
-            style: TextStyle(color: context.dreamColors.mutedSecondary, fontSize: 10.sp),
+            style: TextStyle(
+              color: context.dreamColors.mutedSecondary,
+              fontSize: 10.sp,
+            ),
           ),
           Flexible(
             child: Text(
@@ -305,7 +312,10 @@ class _StatChip extends StatelessWidget {
           SizedBox(height: 1.h),
           Text(
             label,
-            style: TextStyle(color: context.dreamColors.mutedSecondary, fontSize: 9.sp),
+            style: TextStyle(
+              color: context.dreamColors.mutedSecondary,
+              fontSize: 9.sp,
+            ),
           ),
         ],
       ),
@@ -364,7 +374,9 @@ class _Skeleton extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.dreamColors.surfaceVariant,
         borderRadius: BorderRadius.circular(12.r),
-        border: Border.all(color: context.dreamColors.stroke.withValues(alpha: 0.6)),
+        border: Border.all(
+          color: context.dreamColors.stroke.withValues(alpha: 0.6),
+        ),
       ),
       child: Row(
         children: [

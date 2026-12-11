@@ -15,7 +15,7 @@ import '../../../../core/theme/dream_colors.dart';
 // Bottom navigation bar for the primary mobile shell
 // ---------------------------------------------------------------------------
 
-/// Visual order of tabs in the pill: Markets → Copy → Positions.
+/// Visual order of tabs in the pill: Markets → Agents → Positions.
 /// Values are actual tab indices used by [bottomNavIndexProvider].
 const _kTabOrder = [0, 4, 2];
 
@@ -37,7 +37,7 @@ class _ShellBottomNavState extends ConsumerState<ShellBottomNav> {
   int _currentVisual() {
     final i = widget.currentIndex;
     if (i == 0 || i == 1) return 0; // Markets flow
-    if (i == 4) return 1; // Copy
+    if (i == 4) return 1; // Agents
     if (i == 2) return 2; // Positions
     return 0;
   }
@@ -142,9 +142,11 @@ class _ShellBottomNavState extends ConsumerState<ShellBottomNav> {
                             duration: const Duration(milliseconds: 260),
                             curve: Curves.easeOutCubic,
                             child: ShellNavItem(
-                              icon: PhosphorIcons.storefront(),
+                              icon: PhosphorIcons.storefront(
+                                PhosphorIconsStyle.bold,
+                              ),
                               activeIcon: PhosphorIcons.storefront(
-                                PhosphorIconsStyle.duotone,
+                                PhosphorIconsStyle.fill,
                               ),
                               label: 'Markets',
                               selected: effectiveVisual == 0,
@@ -159,11 +161,13 @@ class _ShellBottomNavState extends ConsumerState<ShellBottomNav> {
                             duration: const Duration(milliseconds: 260),
                             curve: Curves.easeOutCubic,
                             child: ShellNavItem(
-                              icon: PhosphorIcons.copy(),
-                              activeIcon: PhosphorIcons.copy(
-                                PhosphorIconsStyle.duotone,
+                              icon: PhosphorIcons.sparkle(
+                                PhosphorIconsStyle.bold,
                               ),
-                              label: 'Copy',
+                              activeIcon: PhosphorIcons.sparkle(
+                                PhosphorIconsStyle.fill,
+                              ),
+                              label: 'Agents',
                               selected: effectiveVisual == 1,
                               onTap: () => ref
                                   .read(bottomNavIndexProvider.notifier)
@@ -176,9 +180,9 @@ class _ShellBottomNavState extends ConsumerState<ShellBottomNav> {
                             duration: const Duration(milliseconds: 260),
                             curve: Curves.easeOutCubic,
                             child: ShellNavItem(
-                              icon: PhosphorIcons.bag(),
+                              icon: PhosphorIcons.bag(PhosphorIconsStyle.bold),
                               activeIcon: PhosphorIcons.bag(
-                                PhosphorIconsStyle.duotone,
+                                PhosphorIconsStyle.fill,
                               ),
                               label: 'Positions',
                               selected: effectiveVisual == 2,

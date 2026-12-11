@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:go_router/go_router.dart';
@@ -7,12 +8,22 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../../../../core/providers/phoenix/phoenix_auth_provider.dart';
 import '../../../../core/providers/solana/wallet_name_provider.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/utils/format_utils.dart';
-import '../../models/intelligence_models.dart';
-import '../../providers/copy_trading_provider.dart';
-import '../widgets/copy_settings_sheet.dart';
 import '../../../../core/theme/dream_colors.dart';
+import '../../../../core/theme/dream_type.dart';
+import '../../../../core/utils/format_utils.dart';
+import '../../../../shared/widgets/dream_kit.dart';
+import '../../models/intelligence_models.dart';
+import '../../models/smart_copy_models.dart';
+import '../../providers/copy_trading_provider.dart';
+import '../../providers/smart_copy_providers.dart';
+import '../../services/smart_copy_service.dart';
+import '../../utils/smart_copy_format.dart';
+import '../widgets/smart_copy_widgets.dart';
+import 'smart_discover_page.dart';
 
+/// The Copy tab body (Dec 2026 UI pass, docs/ui-pass-dec2026/DIRECTION.md):
+/// the Find traders widget, a well to check any wallet, then the traders you
+/// follow as compact widget cards.
 class CopyTradePage extends ConsumerStatefulWidget {
   const CopyTradePage({super.key});
 
@@ -29,116 +40,259 @@ class _CopyTradePageState extends ConsumerState<CopyTradePage> {
     super.dispose();
   }
 
-  Future<void> _handleAddTrader() async {
-    final phoenixAuth = ref.read(phoenixAuthProvider);
-    if (phoenixAuth.isExternalWallet) {
-      _showEmbeddedWalletRequirementSnackbar();
-      return;
-    }
+  static final _base58Address = RegExp(r'^[1-9A-HJ-NP-Za-km-z]{32,44}$');
 
-    final address = _addressController.text.trim();
-    if (address.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Paste a Phoenix trader wallet address first.'),
-          backgroundColor: context.dreamColors.surface,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    final leader = await ref
-        .read(copyTradingProvider.notifier)
-        .findLeader(address);
-    if (!mounted || leader == null) return;
-
-    CopySettingsSheet.show(
-      context,
-      leader: leader,
-      onConfirm: (settings) {
-        ref.read(copyTradingProvider.notifier).followLeader(leader, settings);
-        _addressController.clear();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Now watching ${leader.displayLabel}'),
-            backgroundColor: AppColors.success,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      },
+  void _snack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: context.dreamColors.surface,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
-  void _showEmbeddedWalletRequirementSnackbar() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text(
-          'Use Dream\'s embedded wallet to unlock copy trading automation.',
-        ),
-        backgroundColor: context.dreamColors.surfaceVariant,
-        behavior: SnackBarBehavior.floating,
-      ),
+  /// Paste flow: any wallet opens its report card first. Copying starts from
+  /// there, after the record and the market check have been seen.
+  void _handleCheckWallet() {
+    final address = _addressController.text.trim();
+    final message = address.isEmpty
+        ? 'Paste a wallet address first.'
+        : !_base58Address.hasMatch(address)
+        ? 'That isn\'t a Solana wallet address.'
+        : null;
+    if (message != null) {
+      _snack(message);
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    context.push('${SmartDiscoverPage.route}/$address');
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      _snack('Nothing to paste.');
+      return;
+    }
+    _addressController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(copyTradingProvider);
-    final phoenixAuth = ref.watch(phoenixAuthProvider);
-    final isExternalWallet = phoenixAuth.isExternalWallet;
+    final isExternalWallet = ref.watch(phoenixAuthProvider).isExternalWallet;
+    final discover = ref.watch(discoverProvider);
+    final live = state.following.where((f) => !f.isPaused).length;
+    final paused = state.following.length - live;
 
     return RefreshIndicator(
       color: AppColors.primary,
       backgroundColor: context.dreamColors.surfaceVariant,
-      onRefresh: () => ref.read(copyTradingProvider.notifier).refreshFollowed(),
+      onRefresh: () => Future.wait([
+        ref.read(copyTradingProvider.notifier).refreshFollowed(),
+        ref.read(discoverProvider.notifier).load(),
+      ]),
       child: ListView(
         padding: EdgeInsets.fromLTRB(
-          24.w,
-          8.h,
-          24.w,
+          16.w,
+          12.h,
+          16.w,
           MediaQuery.paddingOf(context).bottom + 104.h,
         ),
         children: [
-          SizedBox(height: 12.h),
+          // Looking is open to every wallet type; only copying needs a Dream
+          // embedded wallet, and the report card says so too.
           if (isExternalWallet) ...[
             const _WalletEligibilityBanner(),
-            SizedBox(height: 20.h),
+            SizedBox(height: 12.h),
           ],
-          // ── Path 1 — follow any Phoenix wallet you already know ──────────
+          _FindTradersCard(
+            state: discover,
+            isSample: ref.read(smartCopySourceProvider).isSample,
+            onOpen: () => context.push(SmartDiscoverPage.route),
+          ),
+          SizedBox(height: 26.h),
+          const _SectionLabel(title: 'Check any wallet'),
+          SizedBox(height: 10.h),
           _AddressComposer(
             controller: _addressController,
-            isLoading: state.isAddingLeader,
-            isDisabled: isExternalWallet,
-            onSubmit: _handleAddTrader,
+            onCheck: _handleCheckWallet,
+            onPaste: _paste,
           ),
-          SizedBox(height: 20.h),
-          // ── Path 2 — discover registered broadcasters ───────────────────
-          _BrowseBroadcastersCard(
-            isDisabled: isExternalWallet,
-            onTap: isExternalWallet
-                ? _showEmbeddedWalletRequirementSnackbar
-                : () => context.push('/broadcasters'),
-          ),
-          if (state.error != null) ...[
-            SizedBox(height: 12.h),
-            _InlineError(message: state.error!),
-          ],
-          SizedBox(height: 34.h),
+          SizedBox(height: 28.h),
           _SectionLabel(
             title: 'Following',
-            trailing: state.following.isEmpty
-                ? 'none'
-                : '${state.following.length} active',
+            trailing: [
+              if (live > 0)
+                DreamChip(
+                  text: '$live LIVE',
+                  color: AppColors.success,
+                  icon: PhosphorIconsFill.circle,
+                ),
+              if (paused > 0)
+                DreamChip(
+                  text: '$paused PAUSED',
+                  color: AppColors.warning,
+                  icon: PhosphorIconsFill.pause,
+                ),
+            ],
           ),
-          SizedBox(height: 14.h),
+          SizedBox(height: 10.h),
+          if (state.error != null) ...[
+            _InlineError(message: state.error!),
+            SizedBox(height: 12.h),
+          ],
           if (state.following.isEmpty)
             const _EmptyFollowing()
           else
-            ...state.following.asMap().entries.map(
-              (entry) => _FollowedRow(
-                followed: entry.value,
-                isLast: entry.key == state.following.length - 1,
+            for (final f in state.following) ...[
+              FollowedLeaderCard(
+                followed: f,
+                onOpen: () => openFollowedReport(context, f),
+              ),
+              SizedBox(height: 12.h),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+// ── Find traders ─────────────────────────────────────────────────────────────
+
+/// Entry to Find traders. Open to every wallet type: looking is free, and the
+/// report card explains when copying needs a Dream wallet. Shows how many
+/// people are ranked right now, the best week among them and how many own a
+/// Seeker.
+class _FindTradersCard extends StatelessWidget {
+  final DiscoverState state;
+  final bool isSample;
+  final VoidCallback onOpen;
+
+  const _FindTradersCard({
+    required this.state,
+    required this.isSample,
+    required this.onOpen,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final data = state.data;
+    final people = state.all.where((t) => !t.isBot).toList();
+    final bots = state.botCount;
+
+    double? best;
+    for (final t in people) {
+      final v = t.pnl7dUsd;
+      if (v != null && (best == null || v > best)) best = v;
+    }
+    final seekers = people.where((t) => t.seeker).length;
+
+    return DreamCard(
+      onTap: onOpen,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DreamArt(
+            colors: const [
+              AppColors.primaryDark,
+              AppColors.primaryVariant,
+              Color(0xFF155E75),
+            ],
+            seed: 4,
+            radius: 19.r,
+            padding: EdgeInsets.fromLTRB(16.w, 16.h, 16.w, 16.h),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  state.seekerOnly ? 'SEEKER TRADERS' : 'TRADERS RANKED',
+                  style: DreamType.label(
+                    10.5.sp,
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                ),
+                SizedBox(height: 8.h),
+                data == null
+                    ? Text(
+                        kMissing,
+                        style: DreamType.number(48.sp, color: Colors.white),
+                      )
+                    : TweenAnimationBuilder<double>(
+                        tween: Tween(begin: 0, end: people.length.toDouble()),
+                        duration: const Duration(milliseconds: 700),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, v, _) => Text(
+                          scCount(v.round()),
+                          style: DreamType.number(48.sp, color: Colors.white),
+                        ),
+                      ),
+                if (bots > 0) ...[
+                  SizedBox(height: 10.h),
+                  DreamChip(
+                    text: '$bots ${bots == 1 ? 'BOT' : 'BOTS'} HIDDEN',
+                    color: Colors.white,
+                    icon: PhosphorIconsFill.robot,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          SizedBox(height: 8.h),
+          Row(
+            children: [
+              Expanded(
+                child: DreamTile(
+                  padding: EdgeInsets.fromLTRB(12.w, 11.h, 8.w, 12.h),
+                  child: DreamStat(
+                    label: 'Best 7d',
+                    value: data == null ? kMissing : scPnl(best),
+                    valueColor: pnlColor(context, best),
+                    valueSize: 18.sp,
+                  ),
+                ),
+              ),
+              SizedBox(width: 8.w),
+              Expanded(
+                child: DreamTile(
+                  padding: EdgeInsets.fromLTRB(12.w, 11.h, 8.w, 12.h),
+                  child: DreamStat(
+                    label: 'Seeker owners',
+                    value: data == null ? kMissing : scCount(seekers),
+                    valueSize: 18.sp,
+                    trailing: Icon(
+                      PhosphorIconsFill.deviceMobile,
+                      size: 15.sp,
+                      color: AppColors.accent,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: 8.h),
+          DreamButton(
+            label: 'Find traders',
+            icon: PhosphorIconsFill.usersThree,
+            tone: DreamButtonTone.accent,
+            onPressed: onOpen,
+          ),
+          if (data != null)
+            Padding(
+              padding: EdgeInsets.fromLTRB(8.w, 10.h, 8.w, 2.h),
+              child: SmartDataFooter(
+                attribution: data.attribution,
+                refreshFailed: state.error != null,
+                isSample: isSample,
               ),
             ),
         ],
@@ -147,183 +301,213 @@ class _CopyTradePageState extends ConsumerState<CopyTradePage> {
   }
 }
 
+// ── Check any wallet ─────────────────────────────────────────────────────────
+
+/// A pressed-in well for the address and one raised button beside it: Paste
+/// while the well is empty, Check once there is an address.
 class _AddressComposer extends StatelessWidget {
   final TextEditingController controller;
-  final bool isLoading;
-  final bool isDisabled;
-  final VoidCallback onSubmit;
+  final VoidCallback onCheck;
+  final VoidCallback onPaste;
 
   const _AddressComposer({
     required this.controller,
-    required this.isLoading,
-    required this.isDisabled,
+    required this.onCheck,
+    required this.onPaste,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final empty = value.text.trim().isEmpty;
+        return Row(
+          children: [
+            Expanded(
+              child: _AddressWell(
+                controller: controller,
+                showClear: !empty,
+                onSubmit: onCheck,
+              ),
+            ),
+            SizedBox(width: 8.w),
+            DreamButton(
+              label: empty ? 'Paste' : 'Check',
+              icon: empty
+                  ? PhosphorIconsFill.clipboardText
+                  : PhosphorIconsFill.arrowRight,
+              size: DreamButtonSize.medium,
+              tone: DreamButtonTone.raisedHigh,
+              expand: false,
+              onPressed: empty ? onPaste : onCheck,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _AddressWell extends StatelessWidget {
+  final TextEditingController controller;
+  final bool showClear;
+  final VoidCallback onSubmit;
+
+  const _AddressWell({
+    required this.controller,
+    required this.showClear,
     required this.onSubmit,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Follow by wallet address',
-          style: TextStyle(
-            color: context.dreamColors.onSurface,
-            fontSize: 22.sp,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.8,
-            height: 1.0,
-          ),
+    final s = DreamSurfaces.of(context);
+    final c = context.dreamColors;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      height: 44.h,
+      padding: EdgeInsets.symmetric(horizontal: 12.w),
+      decoration: ShapeDecoration(
+        shape: dreamShape(15.r),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: dark
+              ? [const Color(0xFF09090B), s.inset]
+              : [const Color(0xFFE3E4E8), s.inset],
         ),
-        SizedBox(height: 7.h),
-        Text(
-          isDisabled
-              ? 'Copy trading automation is reserved for Dream embedded wallets.'
-              : 'Paste a Phoenix trader authority and set your copy-risk profile in the bottom sheet.',
-          style: TextStyle(
-            color: context.dreamColors.mutedSecondary,
-            fontSize: 12.sp,
-            height: 1.45,
+        shadows: [
+          BoxShadow(
+            color: dark ? const Color(0x14FFFFFF) : Colors.white,
+            offset: const Offset(0, 1),
           ),
-        ),
-        SizedBox(height: 14.h),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: !isDisabled,
-                style: TextStyle(
-                  color: context.dreamColors.onSurface,
-                  fontSize: 13.sp,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-                decoration: InputDecoration(
-                  hintText: isDisabled
-                      ? 'Embedded wallet required'
-                      : 'Trader wallet address',
-                  hintStyle: TextStyle(
-                    color: context.dreamColors.mutedSecondary,
-                    fontSize: 12.sp,
-                  ),
-                  enabledBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(
-                      color: context.dreamColors.stroke.withValues(alpha: 0.8),
-                    ),
-                  ),
-                  focusedBorder: const UnderlineInputBorder(
-                    borderSide: BorderSide(color: AppColors.primary),
-                  ),
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(vertical: 10.h),
+        ],
+      ),
+      child: Row(
+        children: [
+          Icon(PhosphorIconsFill.wallet, size: 19.sp, color: c.muted),
+          SizedBox(width: 8.w),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.go,
+              onSubmitted: (_) => onSubmit(),
+              cursorColor: c.primary,
+              style: DreamType.body(
+                14.sp,
+                color: c.onSurface,
+                weight: FontWeight.w600,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                hintText: 'Wallet address',
+                hintStyle: DreamType.body(
+                  14.sp,
+                  color: c.muted,
+                  weight: FontWeight.w500,
                 ),
               ),
             ),
-            SizedBox(width: 14.w),
-            GestureDetector(
-              onTap: isLoading || isDisabled ? null : onSubmit,
-              behavior: HitTestBehavior.opaque,
-              child: Padding(
-                padding: EdgeInsets.only(bottom: 6.h),
-                child: isLoading
-                    ? SizedBox(
-                        width: 17.r,
-                        height: 17.r,
-                        child: const CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.primary,
-                        ),
-                      )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            isDisabled ? 'Embedded only' : 'Follow',
-                            style: TextStyle(
-                              color: isDisabled
-                                  ? context.dreamColors.mutedSecondary
-                                  : AppColors.primary,
-                              fontSize: 13.sp,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          SizedBox(width: 5.w),
-                          Icon(
-                            isDisabled
-                                ? PhosphorIcons.lock(PhosphorIconsStyle.bold)
-                                : PhosphorIcons.arrowRight(
-                                    PhosphorIconsStyle.bold,
-                                  ),
-                            color: isDisabled
-                                ? context.dreamColors.mutedSecondary
-                                : AppColors.primary,
-                            size: 13.r,
-                          ),
-                        ],
-                      ),
+          ),
+          if (showClear)
+            Semantics(
+              button: true,
+              label: 'Clear address',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: controller.clear,
+                child: Padding(
+                  padding: EdgeInsets.only(left: 8.w),
+                  child: Icon(
+                    PhosphorIconsFill.xCircle,
+                    size: 18.sp,
+                    color: c.muted,
+                  ),
+                ),
               ),
             ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
+// ── Following ────────────────────────────────────────────────────────────────
+
+/// Small caps label with optional chips on the right.
 class _SectionLabel extends StatelessWidget {
   final String title;
-  final String trailing;
+  final List<Widget> trailing;
 
-  const _SectionLabel({required this.title, required this.trailing});
+  const _SectionLabel({required this.title, this.trailing = const []});
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          title.toUpperCase(),
-          style: TextStyle(
-            color: context.dreamColors.mutedSecondary,
-            fontSize: 11.sp,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 1.0,
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 4.w),
+      child: Row(
+        children: [
+          Text(
+            title.toUpperCase(),
+            style: DreamType.label(11.sp, color: context.dreamColors.muted),
           ),
-        ),
-        SizedBox(width: 10.w),
-        Expanded(
-          child: Container(
-            height: 1,
-            color: context.dreamColors.stroke.withValues(alpha: 0.4),
-          ),
-        ),
-        SizedBox(width: 10.w),
-        Text(
-          trailing.toUpperCase(),
-          style: TextStyle(
-            color: context.dreamColors.mutedSecondary,
-            fontSize: 9.sp,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.8,
-          ),
-        ),
-      ],
+          const Spacer(),
+          for (var i = 0; i < trailing.length; i++) ...[
+            if (i > 0) SizedBox(width: 6.w),
+            trailing[i],
+          ],
+        ],
+      ),
     );
   }
 }
 
-class _FollowedRow extends ConsumerWidget {
-  final FollowedLeader followed;
-  final bool isLast;
+/// One followed trader: identity and status, the copy settings as numbers,
+/// and Pause and Unfollow as raised buttons. Tapping the card opens the
+/// trader's report card.
+/// Opens the report card of a trader you copy.
+void openFollowedReport(BuildContext context, FollowedLeader f) {
+  context.push(
+    '${SmartDiscoverPage.route}/${f.leader.address}',
+    extra: IntelTrader(
+      address: f.leader.address,
+      label: f.leader.label,
+      source: f.leader.isBroadcaster
+          ? TraderSource.broadcaster
+          : TraderSource.chain,
+    ),
+  );
+}
 
-  const _FollowedRow({required this.followed, required this.isLast});
+/// One trader you copy: who, the copy settings, pause and unfollow.
+class FollowedLeaderCard extends ConsumerWidget {
+  final FollowedLeader followed;
+  final VoidCallback onOpen;
+
+  /// Called after the unfollow went through.
+  final VoidCallback? onUnfollowed;
+
+  const FollowedLeaderCard({
+    super.key,
+    required this.followed,
+    required this.onOpen,
+    this.onUnfollowed,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.dreamColors;
     final leader = followed.leader;
     final isPaused = followed.isPaused;
-    final statusColor = isPaused ? AppColors.warning : AppColors.success;
-    final liveOpenCount = followed.lastKnownPositions.length;
+    final notifier = ref.read(copyTradingProvider.notifier);
     final resolvedDomain = ref
         .watch(walletNameProvider(leader.address))
         .asData
@@ -331,165 +515,229 @@ class _FollowedRow extends ConsumerWidget {
     final title = leader.label ?? resolvedDomain ?? leader.displayLabel;
     final secondaryIdentity = switch ((leader.label, resolvedDomain)) {
       (String _, String domain) => domain,
-      (null, String _) => _short(leader.address),
-      (String _, null) => _short(leader.address),
+      (null, String _) => scShortAddress(leader.address),
+      (String _, null) => scShortAddress(leader.address),
       (null, null) => null,
     };
+    final gain = followed.gainSinceFollow;
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: isLast ? 0 : 18.h),
+    return DreamCard(
+      onTap: onOpen,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                margin: EdgeInsets.only(top: 4.h),
-                width: 2,
-                height: 40.h,
-                color: statusColor.withValues(alpha: 0.8),
-              ),
-              SizedBox(width: 12.w),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            title,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: context.dreamColors.onSurface,
-                              fontSize: 14.sp,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.1,
-                            ),
-                          ),
-                        ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(8.w, 6.h, 6.w, 10.h),
+            child: Row(
+              children: [
+                _Initial(label: title, size: 38.r),
+                SizedBox(width: 12.w),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: DreamType.title(15.5.sp, color: c.onSurface),
+                      ),
+                      if (secondaryIdentity != null) ...[
+                        SizedBox(height: 3.h),
                         Text(
-                          isPaused ? 'PAUSED' : 'LIVE',
-                          style: TextStyle(
-                            color: statusColor,
-                            fontSize: 10.sp,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.7,
-                          ),
-                        ),
-                        SizedBox(width: 6.w),
-                        _ActionMenu(followed: followed),
-                      ],
-                    ),
-                    SizedBox(height: 4.h),
-                    SizedBox(height: 7.h),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (secondaryIdentity != null) ...[
-                          Flexible(
-                            child: Text(
-                              secondaryIdentity,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: context.dreamColors.mutedSecondary,
-                                fontSize: 11.sp,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ),
-                          SizedBox(width: 12.w),
-                        ],
-                        Expanded(
-                          child: Wrap(
-                            alignment: WrapAlignment.end,
-                            spacing: 10.w,
-                            runSpacing: 4.h,
-                            children: [
-                              _InlineMeta(
-                                label: 'size',
-                                value: formatUsdc(followed.settings.copyUSDC),
-                              ),
-                              _InlineMeta(
-                                label: 'slip',
-                                value:
-                                    '${(followed.settings.maxSlippage * 100).toStringAsFixed(1)}%',
-                              ),
-                              _InlineMeta(
-                                label: 'open',
-                                value: '$liveOpenCount',
-                              ),
-                              if (followed.gainSinceFollow != 0)
-                                _InlineMeta(
-                                  label: 'since',
-                                  value: formatPnl(followed.gainSinceFollow),
-                                  valueColor: followed.gainSinceFollow >= 0
-                                      ? AppColors.bullish
-                                      : AppColors.bearish,
-                                ),
-                            ],
+                          secondaryIdentity,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: DreamType.body(
+                            12.sp,
+                            color: c.muted,
+                            weight: FontWeight.w600,
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                ),
+                SizedBox(width: 8.w),
+                DreamChip(
+                  text: isPaused ? 'PAUSED' : 'LIVE',
+                  color: isPaused ? AppColors.warning : AppColors.success,
+                  icon: isPaused
+                      ? PhosphorIconsFill.pause
+                      : PhosphorIconsFill.circle,
+                ),
+              ],
+            ),
+          ),
+          DreamTile(
+            padding: EdgeInsets.fromLTRB(12.w, 11.h, 10.w, 12.h),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: DreamStat(
+                    label: 'Size',
+                    value: formatUsdc(followed.settings.copyUSDC),
+                    valueSize: 16.sp,
+                  ),
+                ),
+                Expanded(
+                  child: DreamStat(
+                    label: 'Slippage',
+                    value:
+                        '${(followed.settings.maxSlippage * 100).toStringAsFixed(1)}%',
+                    valueSize: 16.sp,
+                  ),
+                ),
+                Expanded(
+                  child: DreamStat(
+                    label: 'Open',
+                    value: '${followed.lastKnownPositions.length}',
+                    valueSize: 16.sp,
+                  ),
+                ),
+                if (gain != 0)
+                  Expanded(
+                    child: DreamStat(
+                      label: 'Since',
+                      value: formatPnl(gain),
+                      valueColor: gain >= 0
+                          ? AppColors.bullish
+                          : AppColors.bearish,
+                      valueSize: 16.sp,
                     ),
-                  ],
+                  ),
+              ],
+            ),
+          ),
+          SizedBox(height: 8.h),
+          Row(
+            children: [
+              Expanded(
+                child: DreamButton(
+                  label: isPaused ? 'Resume' : 'Pause',
+                  icon: isPaused
+                      ? PhosphorIconsFill.play
+                      : PhosphorIconsFill.pause,
+                  size: DreamButtonSize.small,
+                  tone: DreamButtonTone.raisedHigh,
+                  onPressed: () =>
+                      notifier.pauseLeader(leader.address, paused: !isPaused),
+                ),
+              ),
+              SizedBox(width: 8.w),
+              Expanded(
+                child: DreamButton(
+                  label: 'Unfollow',
+                  icon: PhosphorIconsFill.userMinus,
+                  size: DreamButtonSize.small,
+                  onPressed: () async {
+                    final ok = await _confirmUnfollow(context, title);
+                    if (!ok) return;
+                    await notifier.unfollowLeader(leader.address);
+                    onUnfollowed?.call();
+                  },
                 ),
               ),
             ],
           ),
-          if (!isLast) ...[
-            SizedBox(height: 16.h),
-            Container(
-              height: 1,
-              color: context.dreamColors.stroke.withValues(alpha: 0.28),
-            ),
-          ],
         ],
       ),
     );
   }
-
-  String _short(String address) {
-    if (address.length <= 10) return address;
-    return '${address.substring(0, 4)}…${address.substring(address.length - 4)}';
-  }
 }
 
-class _InlineMeta extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color? valueColor;
+/// Unfollow sits one tap away on the card, so it asks once before it stops
+/// the copying.
+Future<bool> _confirmUnfollow(BuildContext context, String name) async {
+  final result = await showModalBottomSheet<bool>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) {
+      final s = DreamSurfaces.of(sheetContext);
+      final c = sheetContext.dreamColors;
+      return Container(
+        decoration: ShapeDecoration(
+          color: s.card,
+          shape: RoundedSuperellipseBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28.r)),
+          ),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          20.w,
+          24.h,
+          20.w,
+          MediaQuery.paddingOf(sheetContext).bottom + 20.h,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Unfollow $name?',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: DreamType.title(20.sp, color: c.onSurface),
+            ),
+            SizedBox(height: 6.h),
+            Text(
+              'Their new trades stop being copied.',
+              style: DreamType.body(14.sp, color: c.muted),
+            ),
+            SizedBox(height: 22.h),
+            Row(
+              children: [
+                Expanded(
+                  child: DreamButton(
+                    label: 'Keep',
+                    size: DreamButtonSize.medium,
+                    onPressed: () => Navigator.of(sheetContext).pop(false),
+                  ),
+                ),
+                SizedBox(width: 10.w),
+                Expanded(
+                  child: DreamButton(
+                    label: 'Unfollow',
+                    icon: PhosphorIconsFill.userMinus,
+                    size: DreamButtonSize.medium,
+                    tone: DreamButtonTone.danger,
+                    onPressed: () => Navigator.of(sheetContext).pop(true),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    },
+  );
+  return result ?? false;
+}
 
-  const _InlineMeta({
-    required this.label,
-    required this.value,
-    this.valueColor,
-  });
+/// Initial on a soft brand disc.
+class _Initial extends StatelessWidget {
+  final String label;
+  final double size;
+
+  const _Initial({required this.label, required this.size});
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '$label ',
-          style: TextStyle(
-            color: context.dreamColors.mutedSecondary,
-            fontSize: 10.sp,
-          ),
-        ),
-        Text(
-          value,
-          style: TextStyle(
-            color: valueColor ?? context.dreamColors.muted,
-            fontSize: 10.sp,
-            fontWeight: FontWeight.w700,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
+    final initial = label.isEmpty ? '?' : label.characters.first.toUpperCase();
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppColors.primary.withValues(alpha: 0.18),
+      ),
+      child: Text(
+        initial,
+        style: DreamType.title(size * 0.42, color: AppColors.primaryLight),
+      ),
     );
   }
 }
@@ -500,29 +748,26 @@ class _InlineError extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: EdgeInsets.only(top: 1.h),
-          child: Icon(
-            PhosphorIcons.warningCircle(PhosphorIconsStyle.fill),
+    return DreamTile(
+      color: AppColors.error.withValues(alpha: 0.10),
+      padding: EdgeInsets.fromLTRB(14.w, 12.h, 14.w, 12.h),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            PhosphorIconsFill.warningCircle,
             color: AppColors.error,
-            size: 14.r,
+            size: 18.sp,
           ),
-        ),
-        SizedBox(width: 8.w),
-        Expanded(
-          child: Text(
-            message,
-            style: TextStyle(
-              color: AppColors.error.withValues(alpha: 0.88),
-              fontSize: 12.sp,
-              height: 1.4,
+          SizedBox(width: 10.w),
+          Expanded(
+            child: Text(
+              message,
+              style: DreamType.body(13.sp, color: AppColors.errorLight),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -532,153 +777,26 @@ class _EmptyFollowing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Icon(
-          PhosphorIcons.usersThree(PhosphorIconsStyle.duotone),
-          size: 34.r,
-          color: context.dreamColors.mutedSecondary.withValues(alpha: 0.45),
-        ),
-        SizedBox(height: 12.h),
-        Text(
-          'No leaders followed yet',
-          style: TextStyle(
-            color: context.dreamColors.muted,
-            fontSize: 14.sp,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        SizedBox(height: 6.h),
-        Text(
-          'Follow a trader address above to start mirroring\nnew position changes automatically as leader activity refreshes live.',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: context.dreamColors.mutedSecondary,
-            fontSize: 12.sp,
-            height: 1.5,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _BrowseBroadcastersCard extends StatelessWidget {
-  final VoidCallback onTap;
-  final bool isDisabled;
-
-  const _BrowseBroadcastersCard({required this.onTap, this.isDisabled = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.dreamColors;
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        width: double.infinity,
-        padding: EdgeInsets.all(14.r),
-        decoration: BoxDecoration(
-          color: colors.surfaceVariant,
-          borderRadius: BorderRadius.circular(14.r),
-          border: Border.all(color: colors.stroke),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 34.r,
-              height: 34.r,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: isDisabled
-                    ? colors.stroke.withValues(alpha: 0.14)
-                    : colors.primary.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(9.r),
-              ),
-              child: Icon(
-                isDisabled
-                    ? PhosphorIcons.lock(PhosphorIconsStyle.bold)
-                    : PhosphorIcons.broadcast(PhosphorIconsStyle.bold),
-                size: 17.r,
-                color: isDisabled ? colors.mutedSecondary : colors.primary,
-              ),
-            ),
-            SizedBox(width: 12.w),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    isDisabled
-                        ? 'Embedded wallet required'
-                        : 'Browse live broadcasters',
-                    style: TextStyle(
-                      color: colors.onSurface,
-                      fontSize: 13.sp,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  SizedBox(height: 3.h),
-                  Text(
-                    isDisabled
-                        ? 'Switch to Dream\'s embedded wallet to enable copy automation'
-                        : 'Filter top earners, copiers & PnL',
-                    style: TextStyle(
-                      color: colors.muted,
-                      fontSize: 11.sp,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(width: 8.w),
-            Icon(
-              PhosphorIcons.caretRight(PhosphorIconsStyle.bold),
-              size: 16.r,
-              color: colors.mutedSecondary,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _WalletEligibilityBanner extends StatelessWidget {
-  const _WalletEligibilityBanner();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.dreamColors;
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.all(14.r),
-      decoration: BoxDecoration(
-        color: colors.surfaceVariant,
-        borderRadius: BorderRadius.circular(14.r),
-        border: Border.all(color: colors.stroke),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final c = context.dreamColors;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 22.h),
+      child: Column(
         children: [
           Icon(
-            PhosphorIcons.info(PhosphorIconsStyle.bold),
-            size: 16.r,
-            color: colors.primary,
+            PhosphorIconsFill.usersThree,
+            size: 34.sp,
+            color: c.muted.withValues(alpha: 0.5),
           ),
-          SizedBox(width: 10.w),
-          Expanded(
-            child: Text(
-              'Copy trading automation is only available on Dream embedded '
-              'wallets. Sign in with email or social if you want the full '
-              'copy-trading feature set.',
-              style: TextStyle(
-                color: colors.muted,
-                fontSize: 11.sp,
-                height: 1.45,
-              ),
-            ),
+          SizedBox(height: 10.h),
+          Text(
+            'No one followed yet',
+            style: DreamType.title(15.sp, color: c.onSurface),
+          ),
+          SizedBox(height: 4.h),
+          Text(
+            'Traders you copy show up here.',
+            textAlign: TextAlign.center,
+            style: DreamType.body(12.5.sp, color: c.muted),
           ),
         ],
       ),
@@ -686,80 +804,43 @@ class _WalletEligibilityBanner extends StatelessWidget {
   }
 }
 
-class _ActionMenu extends ConsumerWidget {
-  final FollowedLeader followed;
-  const _ActionMenu({required this.followed});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final notifier = ref.read(copyTradingProvider.notifier);
-
-    return PopupMenuButton<_Action>(
-      icon: Icon(
-        PhosphorIcons.dotsThreeVertical(PhosphorIconsStyle.bold),
-        color: context.dreamColors.muted,
-        size: 17.r,
-      ),
-      color: context.dreamColors.surfaceVariant,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10.r),
-        side: BorderSide(color: context.dreamColors.stroke),
-      ),
-      onSelected: (action) async {
-        switch (action) {
-          case _Action.pause:
-            await notifier.pauseLeader(
-              followed.leader.address,
-              paused: !followed.isPaused,
-            );
-          case _Action.unfollow:
-            await notifier.unfollowLeader(followed.leader.address);
-        }
-      },
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _Action.pause,
-          child: _MenuRow(
-            icon: followed.isPaused
-                ? PhosphorIcons.play(PhosphorIconsStyle.bold)
-                : PhosphorIcons.pause(PhosphorIconsStyle.bold),
-            label: followed.isPaused ? 'Resume' : 'Pause',
-          ),
-        ),
-        PopupMenuItem(
-          value: _Action.unfollow,
-          child: _MenuRow(
-            icon: PhosphorIcons.userMinus(PhosphorIconsStyle.bold),
-            label: 'Unfollow',
-            color: AppColors.error,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-enum _Action { pause, unfollow }
-
-class _MenuRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color? color;
-
-  const _MenuRow({required this.icon, required this.label, this.color});
+/// Shown to wallets signed in from outside Dream: they can look at every
+/// trader, but copying needs a Dream embedded wallet.
+class _WalletEligibilityBanner extends StatelessWidget {
+  const _WalletEligibilityBanner();
 
   @override
   Widget build(BuildContext context) {
-    final c = color ?? context.dreamColors.onSurface;
-    return Row(
-      children: [
-        Icon(icon, color: c, size: 15.r),
-        SizedBox(width: 8.w),
-        Text(
-          label,
-          style: TextStyle(color: c, fontSize: 13.sp),
-        ),
-      ],
+    final c = context.dreamColors;
+    return DreamCard(
+      padding: EdgeInsets.fromLTRB(16.w, 14.h, 16.w, 14.h),
+      child: Row(
+        children: [
+          Icon(
+            PhosphorIconsFill.lock,
+            size: 22.sp,
+            color: AppColors.primaryLight,
+          ),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Copying needs a Dream wallet',
+                  style: DreamType.title(14.5.sp, color: c.onSurface),
+                ),
+                SizedBox(height: 3.h),
+                Text(
+                  'Sign in with email or social to turn it on.',
+                  style: DreamType.body(12.5.sp, color: c.muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

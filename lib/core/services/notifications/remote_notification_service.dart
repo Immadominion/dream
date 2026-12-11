@@ -9,6 +9,8 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../features/agents/models/agent_push_link.dart';
+import '../../../features/intelligence/models/copy_signal.dart';
 import '../../../shared/services/storage_service.dart';
 import '../../constants/app_constants.dart';
 import '../../models/app_notification.dart';
@@ -42,7 +44,21 @@ class NotificationTapPayload {
   final String? route;
   final String? eventId;
 
-  const NotificationTapPayload({this.symbol, this.route, this.eventId});
+  /// Set when the push is a leader's new trade (Smart Copy alert); tapping it
+  /// opens the copy sheet already filled in.
+  final CopySignal? copySignal;
+
+  /// Set when the push is about one of your agents; tapping it opens that
+  /// agent's page.
+  final AgentPushLink? agentLink;
+
+  const NotificationTapPayload({
+    this.symbol,
+    this.route,
+    this.eventId,
+    this.copySignal,
+    this.agentLink,
+  });
 }
 
 class RemoteNotificationService {
@@ -328,11 +344,18 @@ class RemoteNotificationService {
         message.notification?.body ?? _stringOrNull(message.data['body']);
     if (title == null || body == null) return;
 
+    // A copy alert keeps its leader/side/leverage through the local
+    // notification, so a tap from the tray opens the filled-in copy sheet.
+    final copySignal = CopySignal.fromData(message.data);
+    final agentLink = AgentPushLink.fromData(message.data);
+
     await _notificationService.showGenericNotification(
       category: _parseCategory(_stringOrNull(message.data['category'])),
       title: title,
       body: body,
       payload:
+          copySignal?.toPayload() ??
+          agentLink?.toPayload() ??
           _stringOrNull(message.data['symbol']) ??
           _stringOrNull(message.data['payload']),
     );
@@ -354,6 +377,8 @@ class RemoteNotificationService {
           _stringOrNull(message.data['payload']),
       route: _stringOrNull(message.data['route']),
       eventId: _stringOrNull(message.data['event_id']),
+      copySignal: CopySignal.fromData(message.data),
+      agentLink: AgentPushLink.fromData(message.data),
     );
   }
 

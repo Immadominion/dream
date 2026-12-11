@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:go_router/go_router.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:intl/intl.dart';
 
@@ -8,6 +9,11 @@ import '../../../../core/models/app_notification.dart';
 import '../../../../core/providers/notifications/notifications_provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/dream_colors.dart';
+import '../../../../shared/widgets/dream_animated_icon.dart';
+import '../../../agents/models/agent_push_link.dart';
+import '../../../agents/presentation/pages/agent_page.dart';
+import '../../../intelligence/models/copy_signal.dart';
+import '../../../intelligence/presentation/copy_flow.dart';
 
 class NotificationsPage extends ConsumerWidget {
   const NotificationsPage({super.key});
@@ -165,8 +171,18 @@ class _Timeline extends ConsumerWidget {
             return _TimelineRow(
               notification: n,
               isLast: isLast,
-              onTap: () =>
-                  ref.read(notificationsProvider.notifier).markRead(n.id),
+              onTap: () {
+                ref.read(notificationsProvider.notifier).markRead(n.id);
+                // A leader's trade alert opens the filled-in copy sheet; an
+                // agent's message opens that agent.
+                final signal = CopySignal.fromPayload(n.payload);
+                final agent = AgentPushLink.fromPayload(n.payload);
+                if (signal != null) {
+                  openCopySheetFromSignal(context, ref, signal);
+                } else if (agent != null) {
+                  context.push(AgentPage.pathFor(agent.agentId));
+                }
+              },
               onDismiss: () =>
                   ref.read(notificationsProvider.notifier).remove(n.id),
             );
@@ -399,10 +415,12 @@ class _EmptyState extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            PhosphorIcons.bellSlash(PhosphorIconsStyle.duotone),
-            color: context.dreamColors.mutedSecondary,
-            size: 44.sp,
+          DreamAnimatedIcon(
+            asset: DreamAnimations.bell,
+            size: 72.r,
+            line: context.dreamColors.onSurface,
+            fill: context.dreamColors.accent,
+            repeat: false,
           ),
           SizedBox(height: 12.h),
           Text(
