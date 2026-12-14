@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:privy_flutter/privy_flutter.dart' as privy;
 
@@ -34,7 +35,10 @@ class PrivySdkService {
       final privyConfig = privy.PrivyConfig(
         appId: appId,
         appClientId: clientId,
-        logLevel: privy.PrivyLogLevel.verbose,
+        // Verbose Privy logs print auth headers to the device log.
+        logLevel: kReleaseMode
+            ? privy.PrivyLogLevel.none
+            : privy.PrivyLogLevel.verbose,
       );
 
       _privy = privy.Privy.init(config: privyConfig);

@@ -20,6 +20,7 @@ import 'shared/services/storage_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
   // Load environment variables
   await dotenv.load(fileName: '.env');

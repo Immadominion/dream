@@ -18,7 +18,7 @@ Dream is a mobile-first Flutter app that lets users trade perpetual futures dire
 
 ## Built for Long Tail (from 1 Dec 2026)
 
-Agents and Smart Copy, version 2.1.0 (build 5). Everything below is new in this release; copy trading itself (follow a wallet, copy amount, slippage, stop-loss) shipped before.
+Agents and Smart Copy, version 2.0.0 (build 6). Everything below is new in this release; copy trading itself (follow a wallet, copy amount, slippage, stop-loss) shipped before.
 
 - **Agents** (Agents tab). Hire a trading agent that follows one written rule and shows its record after fees. Rider rides trends on BTC, ETH and SOL from daily candles. Scout trades Phoenix markets whose coins are on CoinGecko's trending or top-gainers lists. Carry takes the side that gets paid funding. Shadow is copy trading: it copies a trader you pick. Every agent can run in practice (paper trades at Phoenix prices, after fees). Live needs a record that is positive after fees, so only Rider and Shadow can go live today. Each agent has a budget, a risk level (leverage 1x to 5x, a share of the budget per trade, a daily loss cap that pauses new entries), at most 3 open positions and 6 opens a day, and can ask before each trade. Rules make every trade decision; a language model only writes the short updates. Data: `GET /v1/agents/roster`, `/v1/agents`.
 - **Find traders** (Agents tab → Shadow → Find traders). Broadcasters and traders found on chain in one list, sorted by 7-day PnL, 30-day PnL or win rate. Broadcasters keep their badge. Each row says Person, Bot or Unclear; bots are hidden until you choose to show them. Data: `GET /v1/intel/traders`.
@@ -26,21 +26,21 @@ Agents and Smart Copy, version 2.1.0 (build 5). Everything below is new in this 
 - **Before you copy**. In the copy settings sheet and under each open position on a report card: what funding costs or pays per day at your copy amount, whether the leader's side is crowded and why, the 24-hour and 7-day move, the daily swing, funding on other venues, and a suggested stop you can apply to the stop-loss slider in one tap. Risk is written in words, not only shown in colour. It is fetched again when you change the amount. Data: `GET /v1/intel/market/:symbol`.
 - **Seeker owners and `.skr` names**. Traders whose wallet holds a Seeker Genesis Token carry a "Seeker" badge in Find traders and on their report card, and Find traders can show only them. Traders without a broadcaster name show their domain name (`.skr` first) through the app's existing wallet name lookup, or a short address.
 - **Trade alerts that open the copy sheet**. A push carrying a leader, market, side and leverage opens the copy sheet already filled in for that trade, from the tray, while the app is open, or from the in-app notifications list. The `dispatch-notifications` function forwards these fields for events whose payload has `copySignal: true`.
-- **States**. Every new screen has loading, empty, error and out-of-date states, shows when its data was last updated, and credits "Data by CoinGecko API".
+- **States and refresh**. Every new screen has loading, empty, error and pull-to-refresh states, refreshes quietly in the background on app resume and tab switch (no stale countdown banners), and credits "Data by CoinGecko API".
 - **Review switches**. Debug and profile builds run with `--dart-define=SMART_COPY_FIXTURES=true` use labelled sample data (marked "Sample data" on screen), and `--dart-define=SMART_COPY_SERVER_URL=<url>` sends the Smart Copy calls alone to another dream-server (the copy engine keeps its usual server). Release builds ignore both and always use `DREAM_SERVER_URL`.
 
 <p>
-  <img src="docs/longtail-shots/1-find-traders.png" width="200" alt="Find traders: ranked by 7-day PnL, bots hidden">
-  <img src="docs/longtail-shots/2-seeker-owners.png" width="200" alt="Only Seeker owners, with .skr names">
-  <img src="docs/longtail-shots/3-report-card.png" width="200" alt="Report card for a Seeker owner">
-  <img src="docs/longtail-shots/4-before-you-copy.png" width="200" alt="Before you copy: funding per day, crowding, other venues, suggested stop">
+  <img src="docs/longtail-shots/1-agents-home.png" width="200" alt="Agents tab: Rider, Scout, Carry and Shadow with live status">
+  <img src="docs/longtail-shots/2-rider-agent.png" width="200" alt="Rider agent info sheet: 8.8-year post-fee backtest curve and traits">
+  <img src="docs/longtail-shots/3-seeker-traders.png" width="200" alt="Find traders filtered to Seeker owners with .skr names and bots hidden">
+  <img src="docs/longtail-shots/4-before-you-copy.png" width="200" alt="Before you copy: funding by venue, crowding meter, suggested stop, Data by CoinGecko API">
 </p>
 
-Live data on a Seeker, 11 Dec 2026. Left to right: Find traders, Seeker owners with `.skr` names, a report card, Before you copy.
+Live data on a Seeker (Dream 2.0.0, 14 Dec 2026). Left to right: Agents tab, Rider info sheet, Find traders (Seeker owners & `.skr` names), Before you copy.
 
 ### Try it
 
-1. Download **[Dream 2.1.0 APK](https://github.com/Immadominion/dream/releases/tag/v2.1.0)** and install it on a Seeker (or any Android 9+ phone).
+1. Download **[Dream 2.0.0 APK](https://github.com/Immadominion/dream/releases/tag/v2.0.0)** and install it on a Seeker (or any Android 9+ phone).
 2. Sign in: **Connect wallet** uses Mobile Wallet Adapter (Seed Vault on Seeker, or Phantom / Solflare) and asks you to sign one message. Email or X sign-in gives you an embedded wallet instead.
 3. Agents tab → **Shadow** → **Find traders**. Tap anyone for their report card, or paste any Solana wallet under **Check any wallet**.
 4. On a report card, tap an open position to see **Before you copy** for that trade, or tap **Copy** to open the copy sheet with the same check at your amount.
@@ -69,7 +69,7 @@ Phoenix markets are matched to CoinGecko by the `coinGeckoId` Phoenix publishes 
 - **Mobile Wallet Adapter.** Connect and sign go through MWA (`solana_mobile_client`): Seed Vault on Seeker, or any MWA wallet. Copy trades are Solana transactions on the Phoenix program.
 - **Seeker Genesis Token.** dream-server checks each listed trader's wallet for the Seeker Genesis Token (Token-2022, group `GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`) and caches the answer for a day. Holders carry a **Seeker** badge, and Find traders can show only them.
 - **`.skr` names.** Wallets show their `.skr` name first through the app's wallet name lookup, then other domains, then a short address.
-- **dApp Store.** Dream is live on the Solana dApp Store. 2.1.0 is signed with the same key and installs over the store version, keeping your data.
+- **dApp Store.** Dream is live on the Solana dApp Store. 2.0.0 is signed with the same key and installs over the store version, keeping your data.
 
 ---
 
@@ -83,7 +83,7 @@ Phoenix markets are matched to CoinGecko by the `coinGeckoId` Phoenix publishes 
 | Trading | Phoenix Trade REST + WebSocket API |
 | Revenue | Phoenix Flight builder fee program |
 | Storage | Hive + SharedPreferences |
-| Blockchain | Solana (`solana` package, Helius RPC) |
+| Blockchain | Solana (`solana` package, RPC proxied via `dream-server /v1/rpc`) |
 
 ---
 
@@ -127,7 +127,7 @@ Builder fees via [Phoenix Flight](https://flight.phoenix.trade) — Dream earns 
 ## Getting Started
 
 ```bash
-cp .env.example .env    # fill in Privy, Helius and Supabase; DREAM_SERVER_URL is already set
+cp .env.example .env    # fill in public Privy and Supabase values (no secret keys in APK); DREAM_SERVER_URL is already set
 flutter pub get
 flutter run             # Android; MWA sign-in needs a device with a wallet (Seeker: Seed Vault)
 ```
@@ -161,8 +161,10 @@ lib/
       wallet/privy_wallet_manager.dart    # Privy embedded wallet
       wallet/mwa_wallet_service.dart      # MWA (Android only)
   features/
-    markets/    # Markets list + live prices
-    trade/      # Order entry — market + limit
-    positions/  # Open positions, P&L
-    account/    # Collateral, history, settings
+    markets/      # Markets list + live prices (cached with 429 retry)
+    agents/       # Autonomous trading agents (Rider, Scout, Carry, Shadow)
+    intelligence/ # Smart Copy: Find traders, Report card, Before you copy
+    trade/        # Order entry — market + limit
+    positions/    # Open positions, P&L
+    account/      # Collateral, Phoenix withdraw, history, settings
 ```

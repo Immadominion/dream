@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///  - grant: the signer is on the wallet with the given policies;
 ///  - signer id: which signer to remove when automatic trading is turned off.
 ///
-/// Grants from before 2.1.0 (`copy_signer_attached*`) may have been made
+/// Grants from before 2.0.0 (`copy_signer_attached*`) may have been made
 /// without a policy, so they are not trusted as grants: they only mark a
 /// wallet whose owner already allowed server trading, and the signer is
 /// replaced with the policy on the next setup.
@@ -42,11 +42,11 @@ class ServerSignerGrants {
       ) ??
       false;
 
-  /// Any grant for [wallet], current or from before 2.1.0.
+  /// Any grant for [wallet], current or from before 2.0.0.
   bool hasAnyGrant(String wallet) =>
       _keysFor(wallet, _grantPrefix).isNotEmpty || hasLegacyGrant(wallet);
 
-  /// A per-wallet grant from 2.0.x. (The older global flag names no
+  /// A per-wallet grant from 1.0.x. (The older global flag names no
   /// wallet, so it is only cleared, never trusted.)
   bool hasLegacyGrant(String wallet) =>
       _keysFor(wallet, _legacyV2Prefix).isNotEmpty;

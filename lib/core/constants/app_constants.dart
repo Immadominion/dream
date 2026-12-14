@@ -37,7 +37,7 @@ class AppConstants {
 
   // App Information
   static const String appName = 'Dream';
-  static const String appVersion = '2.1.0';
+  static const String appVersion = '2.0.0';
   static const String appDescription = 'Perpetual Futures Trading on Solana';
 
   // =========================================================================

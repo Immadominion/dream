@@ -1,6 +1,6 @@
 # Long Tail demo: Dream Agents and Smart Copy (3 minutes or less)
 
-The track requires the video to show the wallet flow on a Seeker. Recorded from Joel's Seeker with scrcpy (`scrcpy --record`), release build 2.1.0 against the deployed dream-server, real data only. Nothing is staged: the traders, names and numbers are whatever the chain shows that day.
+The track requires the video to show the wallet flow on a Seeker. Recorded from Joel's Seeker with scrcpy (`scrcpy --record`), release build 2.0.0 against the deployed dream-server, real data only. Nothing is staged: the traders, names and numbers are whatever the chain shows that day.
 
 | Time | On screen | Said |
 |---|---|---|
