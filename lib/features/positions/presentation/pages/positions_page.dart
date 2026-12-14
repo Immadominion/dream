@@ -43,10 +43,10 @@ class _Body extends ConsumerWidget {
       );
     }
 
-    if (state.isNotRegistered) {
-      return _NotRegisteredView(
-        onRegisterTap: () =>
-            ref.read(bottomNavIndexProvider.notifier).setIndex(3),
+    if (state.isNewAccount) {
+      return _NewAccountView(
+        onBrowseMarkets: () =>
+            ref.read(bottomNavIndexProvider.notifier).setIndex(0),
       );
     }
 
@@ -104,9 +104,9 @@ class _SectionLabel extends StatelessWidget {
   }
 }
 
-class _NotRegisteredView extends StatelessWidget {
-  final VoidCallback onRegisterTap;
-  const _NotRegisteredView({required this.onRegisterTap});
+class _NewAccountView extends StatelessWidget {
+  final VoidCallback onBrowseMarkets;
+  const _NewAccountView({required this.onBrowseMarkets});
 
   @override
   Widget build(BuildContext context) {
@@ -117,13 +117,13 @@ class _NotRegisteredView extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.person_add_outlined,
+              Icons.account_balance_wallet_outlined,
               color: AppColors.primary,
               size: 48.sp,
             ),
             SizedBox(height: 16.h),
             Text(
-              'Account Not Registered',
+              'No trading account yet',
               style: TextStyle(
                 color: context.dreamColors.onSurface,
                 fontSize: 17.sp,
@@ -132,7 +132,7 @@ class _NotRegisteredView extends StatelessWidget {
             ),
             SizedBox(height: 8.h),
             Text(
-              'You need a Phoenix account to trade.\nGo to Account to activate with an invite code.',
+              'Your wallet has no Phoenix trading account yet.\nYou can explore markets and try agents in practice.',
               style: TextStyle(
                 color: context.dreamColors.muted,
                 fontSize: 13.sp,
@@ -145,7 +145,7 @@ class _NotRegisteredView extends StatelessWidget {
               width: double.infinity,
               height: 44.h,
               child: ElevatedButton(
-                onPressed: onRegisterTap,
+                onPressed: onBrowseMarkets,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(
@@ -153,7 +153,7 @@ class _NotRegisteredView extends StatelessWidget {
                   ),
                 ),
                 child: Text(
-                  'Activate Account',
+                  'Browse markets',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 14.sp,

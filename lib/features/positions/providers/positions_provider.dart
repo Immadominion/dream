@@ -40,8 +40,8 @@ class PositionsState {
 
   List<PhoenixOpenOrder> get openOrders => traderState?.openOrders ?? const [];
 
-  /// True when the trader account hasn't been activated yet on Phoenix.
-  bool get isNotRegistered =>
+  /// A new wallet may browse and use practice agents before it has a trader.
+  bool get isNewAccount =>
       !isLoading &&
       error == null &&
       traderState != null &&
@@ -114,7 +114,9 @@ class PositionsNotifier extends Notifier<PositionsState> {
         .markets
         .where((m) => m.symbol == position.symbol)
         .firstOrNull;
-    final snappedSize = market != null ? market.snapToLot(closeSize) : closeSize;
+    final snappedSize = market != null
+        ? market.snapToLot(closeSize)
+        : closeSize;
     if (snappedSize <= 0) {
       return 'Position size is below the minimum tradeable lot for this market.';
     }
@@ -183,7 +185,7 @@ class PositionsNotifier extends Notifier<PositionsState> {
         return closeResult.error ?? 'Reverse failed while closing';
       }
 
-        // Smart settlement polling: Phoenix needs time to settle the closed
+      // Smart settlement polling: Phoenix needs time to settle the closed
       // position's collateral back into the parent account. The on-chain
       // settlement can lag up to ~10s. Poll in increasing steps — stop early
       // once we see ≥50% of the original collateral available again.
@@ -230,8 +232,10 @@ class PositionsNotifier extends Notifier<PositionsState> {
         await Future.delayed(const Duration(seconds: 5));
         await refresh();
         final retryAvailable = state.traderState?.availableMargin ?? 0.0;
-        final retryBudget =
-            (retryAvailable * 0.90).clamp(0.0, collateral * 1.01);
+        final retryBudget = (retryAvailable * 0.90).clamp(
+          0.0,
+          collateral * 1.01,
+        );
         final retryMicro = (retryBudget * 1e6).floor();
         if (retryMicro > 0) {
           openResult = await orderService.placeMarketOrder(
@@ -346,13 +350,8 @@ class PositionsNotifier extends Notifier<PositionsState> {
 
     _wsSub?.cancel();
     _wsSub = ws.traderStateStream.listen((msg) {
-      final previous = state.traderState;
-
-      // Guard: if the account is known to be unregistered, WS messages
-      // must not flip isRegistered back to the constructor default (true).
-      // Registration can only happen via POST /v1/invite/activate*, never via WS.
-      if (previous?.isRegistered == false) return;
-
+      // A first account may appear after the user sets it up elsewhere.
+      // Refresh the authoritative REST state; a WS hint never fabricates one.
       _scheduleWsRefresh(authority);
     });
 

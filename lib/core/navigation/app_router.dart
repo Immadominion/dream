@@ -5,10 +5,8 @@ import 'root_navigator.dart';
 import '../../shared/widgets/dream_spinner.dart';
 import '../constants/app_constants.dart';
 import '../services/logger_service.dart';
-import '../services/phoenix/phoenix_trader_service.dart';
 import '../../features/auth/presentation/pages/enhanced_login_page.dart';
 import '../../features/auth/presentation/pages/onboarding_page.dart';
-import '../../features/account/presentation/pages/activate_page.dart';
 import '../../features/navigation/presentation/widgets/main_shell.dart';
 import '../../features/settings/presentation/pages/settings_page.dart';
 import '../../features/agents/models/agent_models.dart';
@@ -79,11 +77,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _buildMarketTradePage(state),
       ),
 
-      // Activation gate — shown when Phoenix account not yet registered
+      // Legacy links must not reopen the retired invite-code gate.
       GoRoute(
         path: '/activate',
         name: 'activate',
-        builder: (context, state) => const ActivatePage(),
+        redirect: (context, state) => AppRoutes.home,
       ),
 
       // Settings Route
@@ -228,28 +226,9 @@ class _SplashPageState extends ConsumerState<_SplashPage> {
         '[Router] User authenticated: ${finalAuthState.session!.user.email}',
       );
 
-      final walletAddress = finalAuthState.walletAddress;
-      if (walletAddress != null) {
-        _logger.info('[Router] Checking Phoenix trader registration...');
-        try {
-          final traderState = await ref
-              .read(phoenixTraderServiceProvider)
-              .fetchTraderState(walletAddress);
-
-          if (!mounted) return;
-
-          if (!traderState.isRegistered) {
-            _logger.info('[Router] Trader not activated, going to activate');
-            context.go('/activate');
-            return;
-          }
-        } catch (e) {
-          _logger.warning(
-            '[Router] Trader registration check failed; defaulting to home: $e',
-          );
-        }
-      }
-
+      // An authenticated wallet may explore markets, research and practice
+      // before it has a Phoenix trader account. Deposits/orders own their
+      // account and transaction checks; opening the app never creates one.
       _logger.info('[Router] Navigating to home');
       context.go(AppRoutes.home);
     } else {

@@ -9,7 +9,6 @@ import '../navigation/app_router.dart';
 import '../navigation/trade_share_link.dart';
 import '../providers/auth/client_auth_provider.dart';
 import '../services/logger_service.dart';
-import '../services/phoenix/phoenix_trader_service.dart';
 import '../services/phoenix/phoenix_websocket_service.dart';
 import '../../features/navigation/providers/bottom_nav_providers.dart';
 import '../../shared/models/user.dart';
@@ -31,7 +30,6 @@ class _SessionManagerState extends ConsumerState<SessionManager>
   StreamSubscription<Uri>? _appLinkSub;
   final _logger = LoggerService();
   final _appLinks = AppLinks();
-  bool _isCheckingRegistration = false;
   TradeShareLink? _pendingTradeLink;
 
   @override
@@ -104,8 +102,6 @@ class _SessionManagerState extends ConsumerState<SessionManager>
       return;
     }
 
-    if (currentPath == '/activate') return;
-
     final nextRoute = _pendingTradeLink!.routeLocation;
     _pendingTradeLink = null;
     _logger.info(
@@ -138,6 +134,7 @@ class _SessionManagerState extends ConsumerState<SessionManager>
   }
 
   void _startSessionManagement() {
+    _sessionTimer?.cancel();
     // Check session every 5 minutes
     _sessionTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       _checkAndRefreshSession();
@@ -166,57 +163,9 @@ class _SessionManagerState extends ConsumerState<SessionManager>
     // Immediate session refresh
     _checkAndRefreshSession();
 
-    // Re-assert activation gate when app comes back to foreground.
-    _enforceActivationGate();
-  }
-
-  Future<void> _enforceActivationGate() async {
-    if (_isCheckingRegistration || !mounted) return;
-
-    final authState = ref.read(clientAuthProvider);
-    final wallet = authState.walletAddress;
-
-    if (!authState.isAuthenticated || wallet == null) return;
-
-    _isCheckingRegistration = true;
-    try {
-      final traderState = await ref
-          .read(phoenixTraderServiceProvider)
-          .fetchTraderState(wallet);
-      if (!mounted) return;
-
-      final router = ref.read(appRouterProvider);
-      final path = router.routeInformationProvider.value.uri.path;
-
-      // Never override the splash/onboarding entry flow.
-      if (path == AppRoutes.splash || path == AppRoutes.onboarding) return;
-
-      if (!traderState.isRegistered) {
-        if (path != '/activate') {
-          _logger.info(
-            '[SessionManager] Trader not activated, routing to /activate',
-          );
-          router.go('/activate');
-        }
-        return;
-      }
-
-      if (path == '/activate') {
-        if (_pendingTradeLink != null) {
-          await _openPendingTradeLinkIfReady();
-        } else {
-          _logger.info('[SessionManager] Trader activated, routing to home');
-          router.go(AppRoutes.home);
-        }
-        return;
-      }
-
-      await _openPendingTradeLinkIfReady();
-    } catch (e) {
-      _logger.warning('[SessionManager] Activation gate check failed: $e');
-    } finally {
-      _isCheckingRegistration = false;
-    }
+    // Resume pending navigation without treating a missing trading account
+    // as an invite requirement. Reading the app never registers an account.
+    _openPendingTradeLinkIfReady();
   }
 
   Future<void> _checkAndRefreshSession() async {
@@ -235,7 +184,7 @@ class _SessionManagerState extends ConsumerState<SessionManager>
         // ClientAuthProvider will handle loading from storage in its _initialize method
       } else if (session.isExpired) {
         _logger.warning(
-          '[SessionManager] Session expired, rebuilding from Privy…',
+          '[SessionManager] Session expired, refreshing authentication…',
         );
         await authNotifier.refreshSession();
         final refreshedState = ref.read(clientAuthProvider);
@@ -258,8 +207,12 @@ class _SessionManagerState extends ConsumerState<SessionManager>
   /// flow that owns its own navigation. The auth listener must not redirect
   /// during this window or it races (and skips) onboarding on cold start.
   bool _isOnEntryRoute() {
-    final path =
-        ref.read(appRouterProvider).routeInformationProvider.value.uri.path;
+    final path = ref
+        .read(appRouterProvider)
+        .routeInformationProvider
+        .value
+        .uri
+        .path;
     return path == AppRoutes.splash || path == AppRoutes.onboarding;
   }
 
@@ -278,7 +231,7 @@ class _SessionManagerState extends ConsumerState<SessionManager>
       // the splash route (before it has navigated to onboarding), so a
       // redirect here would skip onboarding entirely. Only react to auth
       // changes once the user is actually inside the app (sign-out,
-      // post-login activation). Re-checked inside the post-frame callbacks
+      // pending deep links). Re-checked inside the post-frame callbacks
       // in case the route changes between now and when they run.
       if (_isOnEntryRoute()) {
         return;
@@ -295,13 +248,13 @@ class _SessionManagerState extends ConsumerState<SessionManager>
         });
       }
 
-      // Enforce activation gate whenever auth becomes active.
+      // Open any queued trade link once authentication becomes active.
       if (next.state == AuthState.authenticated &&
           previous?.state != AuthState.authenticated) {
         ref.read(bottomNavIndexProvider.notifier).reset();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_isOnEntryRoute()) return;
-          _enforceActivationGate();
+          _openPendingTradeLinkIfReady();
         });
       }
     });
