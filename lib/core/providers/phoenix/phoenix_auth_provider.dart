@@ -145,11 +145,18 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
     if (!appAuth.isAuthenticated || appAuth.walletAddress == null) {
       return false;
     }
+    final walletAddress = appAuth.walletAddress!;
+    final operation = _operation;
 
     if (state.isAuthenticated) {
       final stored = await _authService.getStoredSession(
-        walletAddress: appAuth.walletAddress,
+        walletAddress: walletAddress,
       );
+      if (!ref.mounted || operation != _operation) return false;
+      final current = ref.read(clientAuthProvider);
+      if (!current.isAuthenticated || current.walletAddress != walletAddress) {
+        return false;
+      }
       if (stored != null) {
         state = state.copyWith(
           status: PhoenixAuthStatus.authenticated,
@@ -160,8 +167,12 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
       }
     }
 
-    await _initPhoenixSession(appAuth.walletAddress!);
-    return state.isAuthenticated;
+    await _initPhoenixSession(walletAddress);
+    if (!ref.mounted) return false;
+    final current = ref.read(clientAuthProvider);
+    return current.isAuthenticated &&
+        current.walletAddress == walletAddress &&
+        state.isAuthenticated;
   }
 
   /// Trigger a fresh Phoenix authentication (signs nonce with wallet).
