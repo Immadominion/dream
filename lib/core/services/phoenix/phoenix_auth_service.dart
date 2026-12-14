@@ -25,6 +25,7 @@ const _kRefreshExpiresAt = 'phoenix_refresh_expires_at';
 /// Not sensitive (no token material), so it stays in SharedPreferences where a
 /// synchronous read is convenient.
 const _kWalletType = 'phoenix_wallet_type';
+const _kSessionWallet = 'phoenix_session_wallet';
 
 /// Handles Phoenix perpetual-futures API authentication.
 ///
@@ -43,22 +44,26 @@ class PhoenixAuthService {
   late final Dio _dio;
   Future<PhoenixSession?>? _refreshInFlight;
   String? _refreshInFlightToken;
+  int _sessionEpoch = 0;
 
   PhoenixAuthService({
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
     required LoggerService logger,
+    Dio? dio,
   }) : _privyWallet = privyWallet,
        _mwaService = mwaService,
        _logger = logger {
-    _dio = Dio(
-      BaseOptions(
-        baseUrl: AppConstants.phoenixApiBaseUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 20),
-        headers: {'Content-Type': 'application/json'},
-      ),
-    );
+    _dio =
+        dio ??
+        Dio(
+          BaseOptions(
+            baseUrl: AppConstants.phoenixApiBaseUrl,
+            connectTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 20),
+            headers: {'Content-Type': 'application/json'},
+          ),
+        );
 
     _dio.interceptors.add(
       InterceptorsWrapper(
@@ -85,8 +90,14 @@ class PhoenixAuthService {
   /// Returns `null` when:
   /// - no session is stored yet
   /// - the refresh token has also expired (requires full re-authentication)
-  Future<PhoenixSession?> getStoredSession() async {
+  Future<PhoenixSession?> getStoredSession({String? walletAddress}) async {
     try {
+      if (walletAddress != null &&
+          StorageService.getString(_kSessionWallet) != walletAddress) {
+        // Old unbound sessions and sessions for another wallet cannot be reused.
+        await clearStoredSession();
+        return null;
+      }
       final accessToken = await _readSecure(_kAccessToken);
       final expiresAtStr = await _readSecure(_kExpiresAt);
       if (accessToken.isEmpty || expiresAtStr.isEmpty) return null;
@@ -146,13 +157,20 @@ class PhoenixAuthService {
       tag: 'PhoenixAuth',
     );
 
+    final epoch = _sessionEpoch;
+    if (usesMwa && _mwaService.connectedPublicKey != walletAddress) {
+      throw const PhoenixAuthException(
+        'Reconnect the wallet you signed in with.',
+      );
+    }
+
     // 1. Fetch nonce
     final nonceResponse = await _fetchNonce(walletAddress);
 
     // 2. Sign the nonce with the correct wallet
     final signatureBase58 = usesMwa
         ? await _signWithMwa(nonceResponse.nonce)
-        : await _signWithPrivy(nonceResponse.nonce);
+        : await _signWithPrivy(nonceResponse.nonce, walletAddress);
 
     // 3. Submit signed nonce to Phoenix
     final session = await _submitLogin(
@@ -162,7 +180,12 @@ class PhoenixAuthService {
     );
 
     // 4. Persist for future use
-    await _saveSession(session, usesMwa: usesMwa);
+    if (epoch != _sessionEpoch) {
+      throw const PhoenixAuthException(
+        'Sign-in was cancelled. Please reconnect.',
+      );
+    }
+    await _saveSession(session, usesMwa: usesMwa, walletAddress: walletAddress);
 
     _logger.info('Phoenix authentication complete', tag: 'PhoenixAuth');
     return session;
@@ -177,7 +200,7 @@ class PhoenixAuthService {
     required String walletAddress,
     required bool usesMwa,
   }) async {
-    final stored = await getStoredSession();
+    final stored = await getStoredSession(walletAddress: walletAddress);
     if (stored != null) return stored;
 
     // Need fresh authentication
@@ -220,12 +243,14 @@ class PhoenixAuthService {
 
   /// Clear persisted Phoenix session (call on user logout).
   Future<void> clearStoredSession() async {
+    ++_sessionEpoch;
     await Future.wait([
       SecureStorageService.delete(_kAccessToken),
       SecureStorageService.delete(_kRefreshToken),
       SecureStorageService.delete(_kExpiresAt),
       SecureStorageService.delete(_kRefreshExpiresAt),
       StorageService.setString(_kWalletType, ''),
+      StorageService.setString(_kSessionWallet, ''),
       // Best-effort cleanup of any legacy plaintext copies.
       StorageService.setString(_kAccessToken, ''),
       StorageService.setString(_kRefreshToken, ''),
@@ -267,9 +292,9 @@ class PhoenixAuthService {
   }
 
   /// Sign [nonce] with Privy embedded wallet (transparent; no user prompt).
-  Future<String> _signWithPrivy(String nonce) async {
+  Future<String> _signWithPrivy(String nonce, String walletAddress) async {
     final wallet = await _privyWallet.getOrCreateWallet();
-    if (wallet == null) {
+    if (wallet == null || wallet.address != walletAddress) {
       throw const PhoenixAuthException(
         'Privy embedded wallet not available. '
         'Ensure the user is authenticated with Privy.',
@@ -330,6 +355,7 @@ class PhoenixAuthService {
   }
 
   Future<PhoenixSession?> _silentRefresh(String refreshToken) async {
+    final epoch = _sessionEpoch;
     try {
       _logger.info('Silently refreshing Phoenix tokens', tag: 'PhoenixAuth');
       final response = await _dio.post(
@@ -339,6 +365,7 @@ class PhoenixAuthService {
       final session = _sessionFromAuthResponse(
         response.data as Map<String, dynamic>,
       );
+      if (epoch != _sessionEpoch) return null;
       await _saveSession(
         session,
         usesMwa: null,
@@ -375,8 +402,11 @@ class PhoenixAuthService {
   Future<void> _saveSession(
     PhoenixSession session, {
     required bool? usesMwa,
+    String? walletAddress,
   }) async {
     await Future.wait([
+      if (walletAddress != null)
+        StorageService.setString(_kSessionWallet, walletAddress),
       SecureStorageService.write(_kAccessToken, session.accessToken),
       SecureStorageService.write(
         _kExpiresAt,

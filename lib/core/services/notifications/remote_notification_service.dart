@@ -18,6 +18,7 @@ import '../logger_service.dart';
 import '../notification_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import '../wallet/session_wallet_signer.dart';
 
 final remoteNotificationServiceProvider = Provider<RemoteNotificationService>((
   ref,
@@ -27,6 +28,7 @@ final remoteNotificationServiceProvider = Provider<RemoteNotificationService>((
     notificationService: ref.watch(notificationServiceProvider),
     privyWalletManager: ref.watch(privyWalletManagerProvider),
     mwaWalletService: ref.watch(mwaWalletServiceProvider),
+    walletSessionReader: ref.watch(walletSigningSessionReaderProvider),
   );
 });
 
@@ -69,6 +71,7 @@ class RemoteNotificationService {
   final NotificationService _notificationService;
   final PrivyWalletManager _privyWalletManager;
   final MwaWalletService _mwaWalletService;
+  final WalletSigningSessionReader? _walletSessionReader;
   final FirebaseMessaging _messaging = FirebaseMessaging.instance;
 
   final StreamController<NotificationTapPayload> _tapController =
@@ -88,10 +91,12 @@ class RemoteNotificationService {
     required NotificationService notificationService,
     required PrivyWalletManager privyWalletManager,
     required MwaWalletService mwaWalletService,
+    WalletSigningSessionReader? walletSessionReader,
   }) : _logger = logger,
        _notificationService = notificationService,
        _privyWalletManager = privyWalletManager,
-       _mwaWalletService = mwaWalletService;
+       _mwaWalletService = mwaWalletService,
+       _walletSessionReader = walletSessionReader;
 
   Stream<NotificationTapPayload> get tapPayloads => _tapController.stream;
 
@@ -416,19 +421,11 @@ class RemoteNotificationService {
     required String walletAddress,
     required String message,
   }) async {
-    if (_mwaWalletService.connectedPublicKey == walletAddress) {
-      final result = await _mwaWalletService.signMessage(message);
-      if (!result.success || result.signature == null) {
-        return null;
-      }
-      return base64Encode(result.signature!);
-    }
-
-    final wallet = await _privyWalletManager.getOrCreateWallet();
-    if (wallet == null || wallet.address != walletAddress) {
-      return null;
-    }
-    return _privyWalletManager.signMessage(wallet, message);
+    return SessionWalletSigner(
+      privy: _privyWalletManager,
+      mwa: _mwaWalletService,
+      sessionReader: _walletSessionReader,
+    ).signMessage(walletAddress, message);
   }
 
   List<String> _normalizeChannels(List<String> channels) {

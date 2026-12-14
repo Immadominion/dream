@@ -20,6 +20,7 @@ import '../solana/solana_rpc.dart';
 import '../solana/solana_transaction_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import '../wallet/session_wallet_signer.dart';
 import 'phoenix_rate_limit_retry.dart';
 
 final phoenixCollateralServiceProvider = Provider<PhoenixCollateralService>((
@@ -29,6 +30,7 @@ final phoenixCollateralServiceProvider = Provider<PhoenixCollateralService>((
     logger: ref.watch(loggerServiceProvider),
     privyWallet: ref.watch(privyWalletManagerProvider),
     mwaService: ref.watch(mwaWalletServiceProvider),
+    walletSessionReader: ref.watch(walletSigningSessionReaderProvider),
     solanaTransactionService: ref.watch(solanaTransactionServiceProvider),
   );
 });
@@ -47,6 +49,7 @@ class PhoenixCollateralService {
   final LoggerService _logger;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
+  final WalletSigningSessionReader? _walletSessionReader;
   final SolanaTransactionService _solanaTransactionService;
   final solana.RpcClient _rpc;
   late final Dio _dio;
@@ -55,11 +58,13 @@ class PhoenixCollateralService {
     required LoggerService logger,
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
+    WalletSigningSessionReader? walletSessionReader,
     required SolanaTransactionService solanaTransactionService,
     solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
+       _walletSessionReader = walletSessionReader,
        _solanaTransactionService = solanaTransactionService,
        _rpc = rpc ?? createSolanaRpcClient() {
     _dio = Dio(
@@ -985,25 +990,11 @@ class PhoenixCollateralService {
     Uint8List messageBytes,
     String authority,
   ) async {
-    if (_mwaService.connectedPublicKey == authority) {
-      final result = await _mwaService.signTransactionMessage(
-        Uint8List.fromList(messageBytes),
-      );
-      if (!result.success || result.signature == null) {
-        throw Exception('MWA signing failed: ${result.error ?? 'unknown'}');
-      }
-      return result.signature!.toList();
-    }
-
-    final wallet = await _privyWallet.getOrCreateWallet();
-    if (wallet == null) {
-      throw Exception('Privy wallet unavailable');
-    }
-    final sigBase64 = await _privyWallet.signTransaction(wallet, messageBytes);
-    if (sigBase64 == null) {
-      throw Exception('Privy signing failed');
-    }
-    return base64Decode(sigBase64).toList();
+    return SessionWalletSigner(
+      privy: _privyWallet,
+      mwa: _mwaService,
+      sessionReader: _walletSessionReader,
+    ).signTransactionMessage(authority, Uint8List.fromList(messageBytes));
   }
 
   Future<solana.Ed25519HDPublicKey> _findProgramAddress({

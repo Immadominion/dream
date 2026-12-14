@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/models/user.dart';
 import '../../../shared/services/storage_service.dart';
@@ -11,6 +12,7 @@ import '../logger_service.dart';
 /// Keeps session data synchronized between Hive and SharedPreferences
 class AuthSessionManager {
   final LoggerService _logger;
+  Future<void> _storageWork = Future.value();
 
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -27,7 +29,7 @@ class AuthSessionManager {
   AuthSessionManager(this._logger);
 
   /// Save complete session to storage
-  Future<void> saveSession(AuthSession session) async {
+  Future<void> saveSession(AuthSession session) => _queueStorage(() async {
     try {
       // Save full session as JSON in hardware-backed secure storage only.
       // The session JSON and access token are sensitive and must never be
@@ -36,10 +38,16 @@ class AuthSessionManager {
       await _secureStorage.write(key: _sessionKey, value: sessionJson);
 
       // Save access token separately for quick access (secure storage only).
-      await _secureStorage.write(
-        key: _userTokenKey,
-        value: session.accessToken,
-      );
+      if (session.isExternalWallet) {
+        // An MWA authorization is not a Privy/backend bearer token.
+        await _secureStorage.delete(key: _userTokenKey);
+      } else {
+        await _secureStorage.write(
+          key: _userTokenKey,
+          value: session.accessToken,
+        );
+      }
+      await StorageService.setString(_userTokenKey, '');
 
       if (session.user.walletAddress != null) {
         // Wallet address is a public key (not secret); mirror to
@@ -56,12 +64,14 @@ class AuthSessionManager {
       _logger.error('Failed to save session', error: error);
       rethrow;
     }
-  }
+  });
 
   /// Load session from storage
-  /// Returns null if no session exists or session is invalid
-  Future<AuthSession?> loadSession() async {
+  /// Initial auth restoration also needs the source of an expired session so
+  /// an outside wallet cannot silently fall back to a leftover Privy account.
+  Future<AuthSession?> loadSession({bool includeExpired = false}) async {
     try {
+      await _storageWork;
       final sessionJson = await _readSessionJson();
 
       if (sessionJson.isEmpty) {
@@ -73,7 +83,7 @@ class AuthSessionManager {
       final session = AuthSession.fromJson(sessionMap);
 
       // Check if session is expired
-      if (!session.isValid) {
+      if (!session.isValid && !includeExpired) {
         _logger.warning('Session expired, clearing', tag: 'SessionManager');
         await clearSession();
         return null;
@@ -99,15 +109,9 @@ class AuthSessionManager {
       final sessionJson = await _readSessionJson();
       if (sessionJson.isEmpty) return false;
 
-      final sessionMap = jsonDecode(sessionJson) as Map<String, dynamic>;
-      final expiresAtStr = sessionMap['expiresAt'] as String?;
-
-      if (expiresAtStr == null) return false;
-
-      final expiresAt = DateTime.parse(expiresAtStr);
-      final isValid = DateTime.now().isBefore(expiresAt);
-
-      return isValid;
+      return AuthSession.fromJson(
+        jsonDecode(sessionJson) as Map<String, dynamic>,
+      ).isValid;
     } catch (error) {
       _logger.error('Failed to check session validity', error: error);
       return false;
@@ -115,7 +119,7 @@ class AuthSessionManager {
   }
 
   /// Clear session from storage
-  Future<void> clearSession() async {
+  Future<void> clearSession() => _queueStorage(() async {
     try {
       await _secureStorage.delete(key: _sessionKey);
       await _secureStorage.delete(key: _userTokenKey);
@@ -129,6 +133,14 @@ class AuthSessionManager {
     } catch (error) {
       _logger.error('Failed to clear session', error: error);
     }
+  });
+
+  // A logout queued during a slow save must run after that save, so the old
+  // account cannot be written back after its credentials have been deleted.
+  Future<void> _queueStorage(Future<void> Function() action) {
+    final next = _storageWork.then((_) => action());
+    _storageWork = next.catchError((Object _) {});
+    return next;
   }
 
   /// Get stored wallet address quickly
@@ -153,11 +165,7 @@ class AuthSessionManager {
       final session = await loadSession();
       if (session == null) return;
 
-      final updatedSession = AuthSession(
-        accessToken: session.accessToken,
-        user: session.user,
-        expiresAt: newExpiration,
-      );
+      final updatedSession = session.copyWith(expiresAt: newExpiration);
 
       await saveSession(updatedSession);
       _logger.info('Session expiration updated', tag: 'SessionManager');
@@ -200,3 +208,7 @@ class AuthSessionManager {
     return legacyValue;
   }
 }
+
+final authSessionManagerProvider = Provider<AuthSessionManager>((ref) {
+  return AuthSessionManager(ref.watch(loggerServiceProvider));
+});

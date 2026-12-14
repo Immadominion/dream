@@ -13,6 +13,7 @@ import '../phoenix/phoenix_auth_service.dart';
 import '../solana/solana_rpc.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import '../wallet/session_wallet_signer.dart';
 import 'phoenix_rate_limit_retry.dart';
 
 final phoenixOrderServiceProvider = Provider<PhoenixOrderService>((ref) {
@@ -25,6 +26,7 @@ final phoenixOrderServiceProvider = Provider<PhoenixOrderService>((ref) {
     authService: authService,
     privyWallet: privyWallet,
     mwaService: mwaService,
+    walletSessionReader: ref.watch(walletSigningSessionReaderProvider),
   );
 });
 
@@ -67,6 +69,7 @@ class PhoenixOrderService {
   final PhoenixAuthService _authService;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
+  final WalletSigningSessionReader? _walletSessionReader;
   late final Dio _dio;
   final solana.RpcClient _rpc = createSolanaRpcClient();
 
@@ -75,10 +78,12 @@ class PhoenixOrderService {
     required PhoenixAuthService authService,
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
+    WalletSigningSessionReader? walletSessionReader,
   }) : _logger = logger,
        _authService = authService,
        _privyWallet = privyWallet,
-       _mwaService = mwaService {
+       _mwaService = mwaService,
+       _walletSessionReader = walletSessionReader {
     _dio = Dio(
       BaseOptions(
         baseUrl: AppConstants.phoenixApiBaseUrl,
@@ -90,11 +95,37 @@ class PhoenixOrderService {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final session = await _authService.getStoredSession();
-          if (session != null) {
+          try {
+            final account = _walletSessionReader?.call();
+            final requestedAuthority = options.data is Map
+                ? (options.data as Map)['authority']
+                : null;
+            if (account == null ||
+                (requestedAuthority != null &&
+                    requestedAuthority != account.address)) {
+              throw StateError('Wallet session changed. Sign in again.');
+            }
+            final session = await _authService.getStoredSession(
+              walletAddress: account.address,
+            );
+            final current = _walletSessionReader?.call();
+            if (session == null ||
+                current?.address != account.address ||
+                current?.external != account.external) {
+              throw StateError('Reconnect your wallet to Phoenix.');
+            }
             options.headers['Authorization'] = 'Bearer ${session.accessToken}';
+            handler.next(options);
+          } catch (error) {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                error: error,
+                message: 'Reconnect your wallet to Phoenix.',
+                type: DioExceptionType.cancel,
+              ),
+            );
           }
-          handler.next(options);
         },
         onError: (err, handler) {
           final apiError = _apiErrorFromData(err.response?.data);
@@ -557,29 +588,11 @@ class PhoenixOrderService {
   }
 
   Future<List<int>> _sign(List<int> messageBytes, String authority) async {
-    final isMwa =
-        _authService.persistedWalletType == 'mwa' &&
-        _mwaService.connectedPublicKey == authority;
-
-    if (isMwa) {
-      final result = await _mwaService.signTransactionMessage(
-        Uint8List.fromList(messageBytes),
-      );
-      if (!result.success || result.signature == null) {
-        throw Exception('MWA signing failed: ${result.error}');
-      }
-      return result.signature!.toList();
-    }
-
-    // Privy embedded wallet
-    final wallet = await _privyWallet.getOrCreateWallet();
-    if (wallet == null) throw Exception('No wallet available');
-    final sigBase64 = await _privyWallet.signTransaction(
-      wallet,
-      Uint8List.fromList(messageBytes),
-    );
-    if (sigBase64 == null) throw Exception('Privy signing failed');
-    return base64Decode(sigBase64).toList();
+    return SessionWalletSigner(
+      privy: _privyWallet,
+      mwa: _mwaService,
+      sessionReader: _walletSessionReader,
+    ).signTransactionMessage(authority, Uint8List.fromList(messageBytes));
   }
 
   // ---------------------------------------------------------------------------

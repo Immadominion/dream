@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
@@ -10,11 +11,13 @@ class LoginSocialOptions extends StatelessWidget {
     required this.isLoading,
     required this.onEmailSelected,
     required this.onSocialSelected,
+    this.onWalletSelected,
   });
 
   final bool isLoading;
   final VoidCallback onEmailSelected;
   final ValueChanged<LoginMethod> onSocialSelected;
+  final VoidCallback? onWalletSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +40,19 @@ class LoginSocialOptions extends StatelessWidget {
           ),
           child: Text('Continue with email', style: TextStyle(fontSize: 14.sp)),
         ),
+        if (defaultTargetPlatform == TargetPlatform.android &&
+            onWalletSelected != null) ...[
+          SizedBox(height: 12.h),
+          OutlinedButton.icon(
+            onPressed: isLoading ? null : onWalletSelected,
+            icon: Icon(PhosphorIcons.wallet(), size: 20.r),
+            label: Text('Connect wallet', style: TextStyle(fontSize: 14.sp)),
+            style: OutlinedButton.styleFrom(
+              minimumSize: Size.fromHeight(52.h),
+              shape: const StadiumBorder(),
+            ),
+          ),
+        ],
         SizedBox(height: 28.h),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -72,7 +88,7 @@ class LoginSocialOptions extends StatelessWidget {
               .map(
                 (data) => _PrivySocialButton(
                   data: data,
-                  onTap: () => onSocialSelected(data.method),
+                  onTap: isLoading ? null : () => onSocialSelected(data.method),
                 ),
               )
               .toList(),
@@ -131,7 +147,7 @@ class _PrivySocialButton extends StatelessWidget {
   const _PrivySocialButton({required this.data, required this.onTap});
 
   final _SocialButtonData data;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

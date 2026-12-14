@@ -35,11 +35,7 @@ enum PhoenixAuthStatus {
   error,
 }
 
-enum PhoenixWalletMode {
-  unknown,
-  embedded,
-  external,
-}
+enum PhoenixWalletMode { unknown, embedded, external }
 
 class PhoenixAuthState {
   final PhoenixAuthStatus status;
@@ -112,6 +108,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
   late final PhoenixAuthService _authService;
   late final MwaWalletService _mwaService;
   late final LoggerService _logger;
+  int _operation = 0;
 
   @override
   PhoenixAuthState build() {
@@ -150,7 +147,9 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
     }
 
     if (state.isAuthenticated) {
-      final stored = await _authService.getStoredSession();
+      final stored = await _authService.getStoredSession(
+        walletAddress: appAuth.walletAddress,
+      );
       if (stored != null) {
         state = state.copyWith(
           status: PhoenixAuthStatus.authenticated,
@@ -184,6 +183,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
 
   /// Clear the Phoenix session (call alongside app-level sign-out).
   Future<void> signOut() async {
+    ++_operation;
     await _authService.clearStoredSession();
     state = const PhoenixAuthState(
       status: PhoenixAuthStatus.unauthenticated,
@@ -221,6 +221,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
     String walletAddress, {
     bool forceRefresh = false,
   }) async {
+    final operation = ++_operation;
     state = state.copyWith(status: PhoenixAuthStatus.loading, clearError: true);
     var usesMwa = false;
     var walletMode = PhoenixWalletMode.unknown;
@@ -228,7 +229,10 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
     try {
       // If not forcing a fresh auth, try stored/refreshed session first
       if (!forceRefresh) {
-        final stored = await _authService.getStoredSession();
+        final stored = await _authService.getStoredSession(
+          walletAddress: walletAddress,
+        );
+        if (!ref.mounted || operation != _operation) return;
         if (stored != null) {
           walletMode = _walletModeFor(walletAddress);
           _logger.info(
@@ -250,6 +254,16 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
           ? PhoenixWalletMode.external
           : PhoenixWalletMode.embedded;
 
+      if (usesMwa && !forceRefresh) {
+        state = state.copyWith(
+          status: PhoenixAuthStatus.reauthRequired,
+          clearSession: true,
+          walletMode: walletMode,
+          error: 'Reconnect your wallet to sign in to Phoenix.',
+        );
+        return;
+      }
+
       _logger.info(
         'Authenticating with Phoenix [mwa=$usesMwa]',
         tag: 'PhoenixAuthProvider',
@@ -260,6 +274,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
         usesMwa: usesMwa,
       );
 
+      if (!ref.mounted || operation != _operation) return;
       state = state.copyWith(
         status: PhoenixAuthStatus.authenticated,
         session: session,
@@ -271,6 +286,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
         ref.read(telegramAnalyticsProvider).trackNewUser(walletAddress),
       );
     } on PhoenixAuthException catch (e) {
+      if (!ref.mounted || operation != _operation) return;
       _logger.error(
         'Phoenix auth exception: ${e.message}',
         tag: 'PhoenixAuthProvider',
@@ -288,6 +304,7 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
         walletMode: walletMode,
       );
     } catch (e, st) {
+      if (!ref.mounted || operation != _operation) return;
       _logger.error(
         'Unexpected Phoenix auth error',
         error: e,
@@ -316,6 +333,10 @@ class PhoenixAuthNotifier extends Notifier<PhoenixAuthState> {
   /// 2. Persisted wallet type from previous session → use that
   /// 3. Default → Privy embedded wallet
   bool _detectWalletType(String walletAddress) {
+    final session = ref.read(clientAuthProvider).session;
+    if (session != null && session.user.walletAddress == walletAddress) {
+      return session.isExternalWallet;
+    }
     // 1. Active MWA connection in this process session
     if (_mwaService.connectedPublicKey == walletAddress) {
       return true;

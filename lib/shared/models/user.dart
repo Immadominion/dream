@@ -118,6 +118,9 @@ enum AuthState { initial, loading, authenticated, unauthenticated, error }
 /// Wallet connection state
 enum WalletState { disconnected, connecting, connected, error }
 
+/// The wallet that owns this app session. MWA has no Privy bearer token.
+enum AuthSource { privy, mwa }
+
 /// Authentication session info
 class AuthSession extends Equatable {
   final User user;
@@ -125,6 +128,7 @@ class AuthSession extends Equatable {
   final String? refreshToken;
   final DateTime expiresAt;
   final WalletState walletState;
+  final AuthSource authSource;
 
   const AuthSession({
     required this.user,
@@ -132,13 +136,20 @@ class AuthSession extends Equatable {
     this.refreshToken,
     required this.expiresAt,
     this.walletState = WalletState.disconnected,
+    this.authSource = AuthSource.privy,
   });
 
   /// Check if session is expired
   bool get isExpired => DateTime.now().isAfter(expiresAt);
 
   /// Check if session is valid
-  bool get isValid => !isExpired && accessToken.isNotEmpty;
+  bool get isExternalWallet => authSource == AuthSource.mwa;
+
+  bool get isValid =>
+      !isExpired &&
+      (isExternalWallet
+          ? user.hasWallet && walletState == WalletState.connected
+          : accessToken.isNotEmpty);
 
   /// Create session from JSON
   factory AuthSession.fromJson(Map<String, dynamic> json) {
@@ -151,6 +162,10 @@ class AuthSession extends Equatable {
         (state) => state.name == json['walletState'],
         orElse: () => WalletState.disconnected,
       ),
+      authSource: AuthSource.values.firstWhere(
+        (source) => source.name == json['authSource'],
+        orElse: () => AuthSource.privy,
+      ),
     );
   }
 
@@ -162,6 +177,7 @@ class AuthSession extends Equatable {
       'refreshToken': refreshToken,
       'expiresAt': expiresAt.toIso8601String(),
       'walletState': walletState.name,
+      'authSource': authSource.name,
     };
   }
 
@@ -172,6 +188,7 @@ class AuthSession extends Equatable {
     String? refreshToken,
     DateTime? expiresAt,
     WalletState? walletState,
+    AuthSource? authSource,
   }) {
     return AuthSession(
       user: user ?? this.user,
@@ -179,6 +196,7 @@ class AuthSession extends Equatable {
       refreshToken: refreshToken ?? this.refreshToken,
       expiresAt: expiresAt ?? this.expiresAt,
       walletState: walletState ?? this.walletState,
+      authSource: authSource ?? this.authSource,
     );
   }
 
@@ -189,5 +207,6 @@ class AuthSession extends Equatable {
     refreshToken,
     expiresAt,
     walletState,
+    authSource,
   ];
 }

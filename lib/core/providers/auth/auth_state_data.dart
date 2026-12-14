@@ -32,4 +32,5 @@ class AuthStateData {
   bool get isAuthenticated => state == AuthState.authenticated;
   String? get walletAddress => session?.user.walletAddress;
   String? get userEmail => session?.user.email;
+  bool get isExternalWallet => session?.isExternalWallet ?? false;
 }

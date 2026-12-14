@@ -9,6 +9,7 @@ import 'package:solana/solana.dart' as solana;
 import '../logger_service.dart';
 import '../wallet/mwa_wallet_service.dart';
 import '../wallet/privy_wallet_manager.dart';
+import '../wallet/session_wallet_signer.dart';
 import 'destination_check.dart';
 import 'solana_rpc.dart';
 import 'solana_transaction_service.dart';
@@ -25,6 +26,7 @@ class UsdcTransferService {
   final LoggerService _logger;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
+  final WalletSigningSessionReader? _walletSessionReader;
   final SolanaTransactionService _baseTxService; // for wallet-type detection
   final solana.RpcClient _rpc;
 
@@ -32,11 +34,13 @@ class UsdcTransferService {
     required LoggerService logger,
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
+    WalletSigningSessionReader? walletSessionReader,
     required SolanaTransactionService baseTxService,
     solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
+       _walletSessionReader = walletSessionReader,
        _baseTxService = baseTxService,
        _rpc = rpc ?? createSolanaRpcClient();
 
@@ -193,28 +197,11 @@ class UsdcTransferService {
     Uint8List messageBytes,
     String authority,
   ) async {
-    // Prefer MWA if currently connected to this address
-    final isMwa = _mwaService.connectedPublicKey == authority;
-
-    if (isMwa) {
-      final result = await _mwaService.signTransactionMessage(
-        Uint8List.fromList(messageBytes),
-      );
-      if (!result.success || result.signature == null) {
-        throw Exception('MWA signing failed: ${result.error ?? 'unknown'}');
-      }
-      return result.signature!.toList();
-    }
-
-    final wallet = await _privyWallet.getOrCreateWallet();
-    if (wallet == null) {
-      throw Exception('Privy wallet unavailable');
-    }
-    final sigBase64 = await _privyWallet.signTransaction(wallet, messageBytes);
-    if (sigBase64 == null) {
-      throw Exception('Privy signing failed');
-    }
-    return base64Decode(sigBase64).toList();
+    return SessionWalletSigner(
+      privy: _privyWallet,
+      mwa: _mwaService,
+      sessionReader: _walletSessionReader,
+    ).signTransactionMessage(authority, Uint8List.fromList(messageBytes));
   }
 
   static List<int> _compactU16(int value) {
@@ -240,6 +227,7 @@ final usdcTransferServiceProvider = Provider<UsdcTransferService>((ref) {
     logger: ref.watch(loggerServiceProvider),
     privyWallet: ref.watch(privyWalletManagerProvider),
     mwaService: ref.watch(mwaWalletServiceProvider),
+    walletSessionReader: ref.watch(walletSigningSessionReaderProvider),
     baseTxService: ref.watch(solanaTransactionServiceProvider),
   );
 });

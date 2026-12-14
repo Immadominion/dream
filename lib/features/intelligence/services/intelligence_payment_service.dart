@@ -8,10 +8,10 @@ import 'package:solana/solana.dart' as solana;
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/auth/client_auth_provider.dart';
 import '../../../core/services/logger_service.dart';
-import '../../../core/services/phoenix/phoenix_auth_service.dart';
 import '../../../core/services/solana/solana_rpc.dart';
 import '../../../core/services/wallet/privy_wallet_manager.dart';
 import '../../../core/services/wallet/mwa_wallet_service.dart';
+import '../../../core/services/wallet/session_wallet_signer.dart';
 import '../models/intelligence_models.dart';
 
 final intelligencePaymentServiceProvider = Provider<IntelligencePaymentService>(
@@ -19,13 +19,12 @@ final intelligencePaymentServiceProvider = Provider<IntelligencePaymentService>(
     final logger = ref.watch(loggerServiceProvider);
     final privyWallet = ref.watch(privyWalletManagerProvider);
     final mwaService = ref.watch(mwaWalletServiceProvider);
-    final phoenixAuth = ref.watch(phoenixAuthServiceProvider);
     final auth = ref.watch(clientAuthProvider);
     return IntelligencePaymentService(
       logger: logger,
       privyWallet: privyWallet,
       mwaService: mwaService,
-      phoenixAuthService: phoenixAuth,
+      walletSessionReader: ref.watch(walletSigningSessionReaderProvider),
       walletAddress: auth.walletAddress ?? '',
     );
   },
@@ -43,7 +42,7 @@ class IntelligencePaymentService {
   final LoggerService _logger;
   final PrivyWalletManager _privyWallet;
   final MwaWalletService _mwaService;
-  final PhoenixAuthService _phoenixAuthService;
+  final WalletSigningSessionReader? _walletSessionReader;
   final String _walletAddress;
   final solana.RpcClient _rpc;
 
@@ -51,13 +50,13 @@ class IntelligencePaymentService {
     required LoggerService logger,
     required PrivyWalletManager privyWallet,
     required MwaWalletService mwaService,
-    required PhoenixAuthService phoenixAuthService,
+    WalletSigningSessionReader? walletSessionReader,
     required String walletAddress,
     solana.RpcClient? rpc,
   }) : _logger = logger,
        _privyWallet = privyWallet,
        _mwaService = mwaService,
-       _phoenixAuthService = phoenixAuthService,
+       _walletSessionReader = walletSessionReader,
        _walletAddress = walletAddress,
        _rpc = rpc ?? createSolanaRpcClient();
 
@@ -120,28 +119,11 @@ class IntelligencePaymentService {
       waitForSignature(_rpc, txSignature, waitFirst: true);
 
   Future<List<int>> _sign(List<int> messageBytes) async {
-    final isMwa =
-        _phoenixAuthService.persistedWalletType == 'mwa' &&
-        _mwaService.connectedPublicKey == _walletAddress;
-
-    if (isMwa) {
-      final result = await _mwaService.signTransactionMessage(
-        Uint8List.fromList(messageBytes),
-      );
-      if (!result.success || result.signature == null) {
-        throw Exception('MWA signing failed: ${result.error}');
-      }
-      return result.signature!.toList();
-    }
-
-    final wallet = await _privyWallet.getOrCreateWallet();
-    if (wallet == null) throw Exception('No wallet available');
-    final sigBase64 = await _privyWallet.signTransaction(
-      wallet,
-      Uint8List.fromList(messageBytes),
-    );
-    if (sigBase64 == null) throw Exception('Privy signing failed');
-    return base64Decode(sigBase64).toList();
+    return SessionWalletSigner(
+      privy: _privyWallet,
+      mwa: _mwaService,
+      sessionReader: _walletSessionReader,
+    ).signTransactionMessage(_walletAddress, Uint8List.fromList(messageBytes));
   }
 
   /// Build a minimal Solana legacy message for a SOL transfer.

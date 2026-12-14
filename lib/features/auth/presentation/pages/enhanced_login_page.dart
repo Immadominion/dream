@@ -13,7 +13,7 @@ import '../widgets/login_footer.dart';
 import '../widgets/login_header.dart';
 import '../widgets/login_social_options.dart';
 
-/// Enhanced login page with Privy-backed authentication flows.
+/// Sign in with a Dream embedded wallet or an external Android MWA wallet.
 class EnhancedLoginPage extends ConsumerStatefulWidget {
   const EnhancedLoginPage({super.key});
 
@@ -67,7 +67,9 @@ class _EnhancedLoginPageState extends ConsumerState<EnhancedLoginPage>
           break;
         case AuthState.error:
           setState(() => _isLoading = false);
-          _showErrorSnackbar('Authentication failed. Please try again.');
+          _showErrorSnackbar(
+            next.error ?? 'Authentication failed. Please try again.',
+          );
           break;
         default:
           setState(() => _isLoading = false);
@@ -94,7 +96,7 @@ class _EnhancedLoginPageState extends ConsumerState<EnhancedLoginPage>
                   double.infinity,
                 );
                 final isKeyboardVisible = keyboardInset > 0;
-                final baseHeaderGap = 220.h;
+                final baseHeaderGap = _showEmailForm ? 220.h : 170.h;
                 final adjustedHeaderGap =
                     (baseHeaderGap - (isKeyboardVisible ? 90.h : 0)).clamp(
                       60.h,
@@ -130,6 +132,7 @@ class _EnhancedLoginPageState extends ConsumerState<EnhancedLoginPage>
                                     LoginSocialOptions(
                                       isLoading: _isLoading,
                                       onEmailSelected: _handleEmailSelected,
+                                      onWalletSelected: _handleWalletConnect,
                                       onSocialSelected: (provider) =>
                                           _handlePrivySocialLogin(provider),
                                     ),
@@ -283,6 +286,11 @@ class _EnhancedLoginPageState extends ConsumerState<EnhancedLoginPage>
     }
   }
 
+  Future<void> _handleWalletConnect() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    await ref.read(clientAuthProvider.notifier).signInWithWallet();
+  }
+
   bool _isValidEmail(String email) {
     final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
     return emailRegex.hasMatch(email);
@@ -371,13 +379,14 @@ class _EmbeddedWalletFeatureNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: EdgeInsets.all(14.r),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.6),
         borderRadius: BorderRadius.circular(14.r),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        border: Border.all(color: colors.outlineVariant),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -385,15 +394,15 @@ class _EmbeddedWalletFeatureNote extends StatelessWidget {
           Icon(
             Icons.info_outline_rounded,
             size: 18.r,
-            color: Colors.white.withValues(alpha: 0.92),
+            color: colors.onSurfaceVariant,
           ),
           SizedBox(width: 10.w),
           Expanded(
             child: Text(
-              'Email or social sign-in creates your Dream wallet and unlocks '
-              'the full Dream feature set, including automated features.',
+              'Connect wallet for manual trading and practice agents. '
+              'Use email or social sign-in for a Dream wallet with automatic trading.',
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.88),
+                color: colors.onSurfaceVariant,
                 fontSize: 11.sp,
                 height: 1.45,
               ),

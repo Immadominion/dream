@@ -7,6 +7,7 @@ import 'package:solana/base58.dart';
 import 'package:solana_mobile_client/solana_mobile_client.dart';
 
 import '../logger_service.dart';
+import '../secure_storage_service.dart';
 import '../solana/wire_transaction.dart';
 
 /// Result of MWA wallet connection
@@ -70,6 +71,8 @@ class MwaWalletService {
   static final _iconUri = Uri.parse('favicon.png');
 
   final LoggerService _logger;
+  static const _addressKey = 'mwa_wallet_address';
+  static const _tokenKey = 'mwa_auth_token';
 
   MwaWalletService(this._logger);
 
@@ -79,6 +82,8 @@ class MwaWalletService {
   /// Currently connected wallet address (base58)
   String? _connectedPublicKey;
   String? _authToken;
+  int _connectionEpoch = 0;
+  Future<void> _storageWork = Future.value();
 
   String? get connectedPublicKey => _connectedPublicKey;
 
@@ -89,11 +94,13 @@ class MwaWalletService {
       return MwaConnectionResult.failure('MWA only available on Android');
     }
 
+    final epoch = ++_connectionEpoch;
+    LocalAssociationScenario? session;
     try {
       _logger.info('Starting MWA wallet connection', tag: 'MWA');
 
       // Create local association session
-      final session = await LocalAssociationScenario.create();
+      session = await LocalAssociationScenario.create();
 
       // Start the wallet app activity - don't await, let it run in background
       session.startActivityForResult(null).ignore();
@@ -111,10 +118,13 @@ class MwaWalletService {
 
       // Check if authorization succeeded
       if (authResult == null) {
-        await session.close();
         return MwaConnectionResult.failure(
           'Wallet authorization failed or was cancelled',
         );
+      }
+
+      if (epoch != _connectionEpoch) {
+        return MwaConnectionResult.failure('Wallet connection cancelled.');
       }
 
       // Extract authorization details
@@ -122,8 +132,7 @@ class MwaWalletService {
       final publicKey = authResult.publicKey;
       final accountLabel = authResult.accountLabel;
 
-      if (publicKey.isEmpty) {
-        await session.close();
+      if (publicKey.length != 32 || authToken.isEmpty) {
         return MwaConnectionResult.failure('No wallet address returned');
       }
 
@@ -133,14 +142,12 @@ class MwaWalletService {
       // Store connection info
       _connectedPublicKey = publicKeyBase58;
       _authToken = authToken;
+      await _persistConnection();
 
       _logger.info(
         'MWA connected: $publicKeyBase58 ($accountLabel)',
         tag: 'MWA',
       );
-
-      // Close session after authorization
-      await session.close();
 
       return MwaConnectionResult.success(
         publicKey: publicKeyBase58,
@@ -155,6 +162,10 @@ class MwaWalletService {
         tag: 'MWA',
       );
       return MwaConnectionResult.failure(error.toString());
+    } finally {
+      try {
+        await session?.close();
+      } catch (_) {}
     }
   }
 
@@ -163,6 +174,9 @@ class MwaWalletService {
   Future<T?> _withAuthorizedClient<T>(
     Future<T> Function(MobileWalletAdapterClient client) body,
   ) async {
+    final expectedAddress = _connectedPublicKey;
+    final epoch = _connectionEpoch;
+    if (expectedAddress == null) return null;
     final session = await LocalAssociationScenario.create();
     session.startActivityForResult(null).ignore();
     try {
@@ -177,7 +191,6 @@ class MwaWalletService {
             iconUri: _iconUri,
             authToken: _authToken!,
           );
-          if (authResult != null) _authToken = authResult.authToken;
         } catch (e) {
           _logger.warning('Reauthorize failed: $e', tag: 'MWA');
         }
@@ -190,10 +203,22 @@ class MwaWalletService {
           cluster: 'mainnet-beta',
         );
         if (authResult == null) return null;
-        _authToken = authResult.authToken;
-        _connectedPublicKey = base58encode(authResult.publicKey);
       }
-      return await body(client);
+      // A wallet may offer another account after authorization expires.
+      // Refuse it rather than signing for an app session owned by someone else.
+      if (epoch != _connectionEpoch || _connectedPublicKey != expectedAddress) {
+        throw StateError('Wallet session changed. Reconnect before signing.');
+      }
+      if (base58encode(authResult.publicKey) != expectedAddress) {
+        throw StateError('Wallet account changed. Sign out and reconnect.');
+      }
+      _authToken = authResult.authToken;
+      await _persistConnection();
+      final result = await body(client);
+      if (epoch != _connectionEpoch || _connectedPublicKey != expectedAddress) {
+        throw StateError('Wallet session changed while signing.');
+      }
+      return result;
     } finally {
       try {
         await session.close();
@@ -212,14 +237,15 @@ class MwaWalletService {
     if (!isAvailable) {
       return MwaSignResult.failure('MWA only available on Android');
     }
-    if (_connectedPublicKey == null) {
+    final address = _connectedPublicKey;
+    if (address == null) {
       return MwaSignResult.failure('No wallet connected');
     }
     try {
       final signature = await _withAuthorizedClient((client) async {
         final result = await client.signMessages(
           messages: [messageBytes],
-          addresses: [Uint8List.fromList(base58decode(_connectedPublicKey!))],
+          addresses: [Uint8List.fromList(base58decode(address))],
         );
         if (result.signedMessages.isEmpty ||
             result.signedMessages.first.signatures.isEmpty) {
@@ -293,10 +319,62 @@ class MwaWalletService {
     return true;
   }
 
-  /// Disconnect wallet (clear local state)
-  void disconnect() {
+  Future<void> _persistConnection() {
+    final epoch = _connectionEpoch;
+    final address = _connectedPublicKey;
+    final token = _authToken;
+    return _queueStorage(() async {
+      if (epoch != _connectionEpoch) return;
+      await Future.wait([
+        SecureStorageService.write(_addressKey, address),
+        SecureStorageService.write(_tokenKey, token),
+      ]);
+    });
+  }
+
+  Future<void> _queueStorage(Future<void> Function() action) {
+    final next = _storageWork.then((_) => action());
+    _storageWork = next.catchError((Object _) {});
+    return next;
+  }
+
+  /// Restore only the authorization belonging to the app session's address.
+  /// No wallet activity or approval is triggered until an actual signature.
+  Future<bool> restoreConnection({required String expectedAddress}) async {
+    final epoch = _connectionEpoch;
+    await _storageWork;
+    final address = await SecureStorageService.read(_addressKey);
+    final token = await SecureStorageService.read(_tokenKey);
+    if (epoch != _connectionEpoch) return false;
+    if (address != expectedAddress || token == null || token.isEmpty) {
+      await disconnect();
+      return false;
+    }
+    try {
+      if (base58decode(address!).length != 32) {
+        await disconnect();
+        return false;
+      }
+    } catch (_) {
+      await disconnect();
+      return false;
+    }
+    _connectedPublicKey = address;
+    _authToken = token;
+    return true;
+  }
+
+  /// Disconnect wallet, including its persisted authorization.
+  Future<void> disconnect() async {
+    ++_connectionEpoch;
     _connectedPublicKey = null;
     _authToken = null;
+    await _queueStorage(() async {
+      await Future.wait([
+        SecureStorageService.delete(_addressKey),
+        SecureStorageService.delete(_tokenKey),
+      ]);
+    });
     _logger.info('MWA wallet disconnected', tag: 'MWA');
   }
 }

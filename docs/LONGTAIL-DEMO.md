@@ -1,21 +1,27 @@
-# Long Tail demo: Dream Agents and Smart Copy (3 minutes or less)
+# Long Tail demo: Dream Agents and Smart Copy
 
-The track requires the video to show the wallet flow on a Seeker. Recorded from Joel's Seeker with scrcpy (`scrcpy --record`), release build 2.0.0 against the deployed dream-server, real data only. Nothing is staged: the traders, names and numbers are whatever the chain shows that day.
+Target 2:30; hard limit 3:00. Show the real release build, 2.0.0+6, against production. The official track accepts a wallet connect-and-sign demonstration on a Seeker, another Android device, or an emulator using Fake Wallet. Dream's footage uses a Seeker. Record the actual wallet interaction separately; never imply that an unrecorded signature happened.
 
-| Time | On screen | Said |
+| Time | On screen | Narration |
 |---|---|---|
-| 0:00 to 0:10 | Agents tab | Copy trading shows you a wallet's profit. It doesn't show you what you're walking into. |
-| 0:10 to 0:30 | Sign out, **Connect wallet**, Seed Vault asks, fingerprint, signed in | Dream connects through Mobile Wallet Adapter. On Seeker that's Seed Vault: one signature, no seed phrase in the app. |
-| 0:30 to 1:05 | Agents roster, Rider's card: record after fees, how it decides; **Hire** in practice; its first update | Each agent follows one written rule and shows its record after fees. Scout watches what CoinGecko says is heating up. Start in practice; go live only when the record holds up. |
-| 1:05 to 1:30 | **Shadow**, **Find traders**: 7d PnL list, bots hidden, tap Show, then hide again | Shadow copies a trader you pick. These are real Phoenix traders, found on chain from the signers of fills. Bots are flagged and hidden, so you're copying people. |
-| 1:30 to 1:45 | Tap **Seeker**: only Seeker owners, `.skr` names | Traders who hold a Seeker Genesis Token get a badge, and their `.skr` name shows instead of an address. |
-| 1:45 to 2:15 | A Seeker owner's report card: person reasons, the read, perps, spot on Solana | The report card puts their perps record next to their spot record on Solana from CoinGecko, and says whether they trade like a person and why. |
-| 2:15 to 2:45 | Tap their open position, **Before you copy**: funding per day, crowded or not, other venues, daily swing, suggested stop, tap **Use** | Before you copy, Dream checks the trade: what funding costs you a day at your size, whether that side is crowded, and a stop sized from how much it really moves. |
-| 2:45 to 3:00 | "Data by CoinGecko API" | Dream is live on the Solana dApp Store. Agents and Smart Copy are the new parts, built for Long Tail. |
+| 0:00–0:12 | Agents tab, then Shadow | Copy trading shows you a wallet's profit. But how does that wallet trade, and what will copying cost? Dream brings those checks to Solana Seeker. |
+| 0:12–0:30 | Connect wallet → Seed Vault → user approves → app signed in | Dream connects through Mobile Wallet Adapter. On Seeker, Seed Vault handles the signature. The app never asks for your seed phrase. |
+| 0:30–1:02 | Rider sheet, expand how it decides, hire in practice, activity feed | Agents follow written rules. Rider follows daily trends, Scout watches CoinGecko's trending coins and gainers, and Carry watches funding. Rider's chart is a historical simulation, with its assumptions shown, not a live return. Start a rule agent in practice to see paper trades and an activity feed before using money. |
+| 1:02–1:25 | Shadow → Find traders → show flagged bots → hide → Seeker filter | Shadow copies a trader you choose. Dream discovers Phoenix traders from onchain fills and flags behaviour that looks automated. You can inspect those reasons, show the flagged wallets, or filter to Seeker Genesis Token holders. Names such as dot-skr domains make wallets easier to recognise. |
+| 1:25–1:52 | Wallet report card, perps, Solana spot, classification reasons | A report card combines the wallet's Phoenix perps record with its Solana spot record from CoinGecko, including realised and unrealised profit and loss. The behaviour label is a signal to inspect, not proof that a wallet belongs to a person. |
+| 1:52–2:20 | Before you copy, funding at amount, cross-venue bars, suggested stop | Before you copy, see daily funding at your chosen size, market crowding, funding on other venues, and a suggested stop based on recent price movement. These checks help you understand exposure before you choose. |
+| 2:20–2:30 | CoinGecko credit, markets, Dream end card | CoinGecko data powers the checks; its API key stays on our server. Dream is already on the Solana dApp Store. Agents and Smart Copy are the new features built for Long Tail. |
 
-## Rules for the cut
+## Footage and edit notes
 
-- The only hire confirmed on camera is a practice agent. Never confirm a live copy or trade on camera; the sheet is shown and closed.
-- Joel does the Seed Vault step himself (fingerprint). Nothing else needs his hands.
-- Sound on every cut, voice from the first frame, no synthetic booms (Joel's edit bar).
-- Check the finished render with sound before Joel sees it.
+- Existing footage lives in `../.tools/demo-2.0.0/` relative to the app checkout: `01-agents-hire-practice.mp4`, `02-shadow-find-traders-seeker.mp4`, `03-report-card-before-you-copy.mp4`, and `04-markets-and-withdraw-broll.mp4`. The four source clips total about 101 seconds and contain no audio. Add narration and the actual wallet-flow clip before exporting the submission cut.
+- Keep a visible **Historical simulation** caption whenever Rider's historical return is on screen. If practical, add: **Fees modelled; funding from Nov 2025; no gap slippage.** Never describe the result as live profit or a forecast.
+- Label the hire/activity sequence **Practice · paper trades**. Only confirm a practice hire in the demo. Showing a live copy sheet does not establish that a live order executed.
+- A daily loss check pauses new entries after the threshold is detected; it is not a guaranteed maximum loss. Avoid “liquidation-safe”, “guaranteed”, or claims that Shadow passed a shared backtest.
+- Wallet consent, biometric approval and any real transaction remain with the user. No seed phrases, login tokens, PINs or notifications in the exported frame.
+- Use current screen values without hardcoding trader counts or wallet classifications into the narration. Keep attribution readable wherever CoinGecko data is visible.
+- Narration starts on the first frame. Use clean cuts and restrained sound; listen to the finished export and check the full running time before upload.
+
+## Official reference
+
+[Seeker Mobile Apps listing](https://superteam.fun/earn/listing/long-tail-seeker-mobile-apps-with-coingecko-data/), checked 14 December 2026. The demo must be at most three minutes, accessible by link on YouTube, Loom or X, and show the working wallet flow. The listing's framework/template requirements are separate from the user's reported Flutter approval; preserve that written exception with the submission records.

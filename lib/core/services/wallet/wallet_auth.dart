@@ -6,9 +6,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../logger_service.dart';
-import '../phoenix/phoenix_auth_service.dart';
 import 'mwa_wallet_service.dart';
 import 'privy_wallet_manager.dart';
+import 'session_wallet_signer.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Wallet auth for dream-server.
@@ -248,22 +248,15 @@ final walletAuthSignerProvider = Provider<WalletAuthSigner>((ref) {
   final logger = ref.watch(loggerServiceProvider);
   final privyWallet = ref.watch(privyWalletManagerProvider);
   final mwa = ref.watch(mwaWalletServiceProvider);
-  final phoenixAuth = ref.watch(phoenixAuthServiceProvider);
+  final sessionReader = ref.watch(walletSigningSessionReaderProvider);
+  final signer = SessionWalletSigner(
+    privy: privyWallet,
+    mwa: mwa,
+    sessionReader: sessionReader,
+  );
 
-  Future<String?> sign(String walletAddress, String message) async {
-    final isMwa =
-        phoenixAuth.persistedWalletType == 'mwa' &&
-        mwa.connectedPublicKey == walletAddress;
-    if (isMwa) {
-      final result = await mwa.signMessage(message);
-      final sig = result.signature;
-      if (!result.success || sig == null) return null;
-      return base64Encode(sig);
-    }
-    final wallet = await privyWallet.getOrCreateWallet();
-    if (wallet == null) return null;
-    return privyWallet.signMessage(wallet, message);
-  }
+  Future<String?> sign(String walletAddress, String message) =>
+      signer.signMessage(walletAddress, message);
 
   return WalletAuthSigner(sign, logger: logger);
 });
