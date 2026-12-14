@@ -48,6 +48,8 @@ Rider's displayed +1,609.5% is a **historical simulated backtest**, not live per
 4. On a report card, tap an open position to see **Before you copy** for that trade, or tap **Copy** to open the copy sheet with the same check at your amount.
 5. Agents tab → pick an agent → **Hire** in practice to watch it trade with paper money and post its updates.
 
+No Phoenix invite or activation code is required to enter Dream. A newly connected wallet can explore markets, research traders and use practice agents immediately. Live Phoenix trading also requires a registered Phoenix trading account and deposited collateral; this release does not create that trading account automatically. External wallets approve their own manual transactions, while automated live agents use an embedded Dream wallet.
+
 ### How CoinGecko API is used
 
 The app never holds a CoinGecko key. It calls [dream-server](https://github.com/Immadominion/dream-server) (`src/intel/`), which calls the CoinGecko Pro API, caches each answer, and returns only the numbers the screens show, each with `updatedAt` and "Data by CoinGecko API".
