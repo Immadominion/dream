@@ -42,6 +42,8 @@ Rider's displayed +1,609.5% is a **historical simulated backtest**, not live per
 
 ### Try it
 
+Watch the **[2:28 Seeker demo](https://youtu.be/DYWbA1L2K4U)**, including Mobile Wallet Adapter / Seed Vault connection and signing.
+
 1. Download **[Dream 2.0.0 APK](https://github.com/Immadominion/dream/releases/tag/v2.0.0)** and install it on a Seeker (or any Android 9+ phone).
 2. Sign in: **Connect wallet** uses Mobile Wallet Adapter (Seed Vault on Seeker, or Phantom / Solflare). Approve the connection and sign Phoenix's sign-in message. External wallets support manual trading and practice agents; email or social sign-in gives you an embedded Dream wallet for automatic live trading.
 3. Agents tab → **Shadow** → **Find traders**. Tap anyone for their report card, or paste any Solana wallet under **Check any wallet**.
